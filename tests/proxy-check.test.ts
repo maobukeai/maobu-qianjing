@@ -312,9 +312,24 @@ test("proxy check returns fixed safe failure reasons", async () => {
   expect(JSON.stringify(result)).not.toContain("proxy.example");
 });
 
-test("proxy check rejects blank and unsupported proxy input before network activity", async () => {
+test("proxy check rejects blank and unsupported proxy input before network activity, and supports https proxies", async () => {
   await expect(checkProxy({ host: "", port: "" })).rejects.toThrow("proxy is required");
-  await expect(checkProxy({ type: "https", host: "proxy.example", port: "8443" })).rejects.toThrow(
-    "use http or socks5",
+  await expect(checkProxy({ type: "ftp" as any, host: "proxy.example", port: "21" })).rejects.toThrow(
+    "unsupported proxy type",
   );
+  const relayTypes: string[] = [];
+  const res = await checkProxy(
+    { type: "https", host: "proxy.example", port: "8443" },
+    {
+      direct,
+      relayFactory: async (up) => {
+        relayTypes.push(up.type ?? "http");
+        return { port: 51234, close() {} };
+      },
+      endpoints: ["https://egress.test/ip"],
+      fetchFn: (async () => Response.json({ ip: "203.0.113.77", country: "JP" })) as unknown as typeof fetch,
+    },
+  );
+  expect(relayTypes).toEqual(["https", "https", "https"]);
+  expect(res).toMatchObject({ status: "working", ip: "203.0.113.77", country: "JP" });
 });

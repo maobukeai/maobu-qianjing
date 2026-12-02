@@ -128,6 +128,6 @@ export async function handleUiRequest(
     (await handleProfilesUiRoutes(req, pathname, launcher, store, opts));
 
   return withUiSecurityHeaders(
-    handled ?? Response.json({ error: `unknown ui route: ${pathname}` }, { status: 404 }),
+    handled ?? Response.json({ ok: false, error: `unknown ui route: ${pathname}` }, { status: 404 }),
   );
 }

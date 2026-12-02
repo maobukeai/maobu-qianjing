@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppLockStatus } from "../src/app-lock.ts";
-import { getStandaloneSessionToken } from "./api.ts";
+import { getStandaloneSessionToken, notifyUnauthorizedResponse } from "./api.ts";
 
 export type { AppLockStatus };
 
@@ -98,6 +98,9 @@ async function lockRequest(
     ...(signal ? { signal } : {}),
   });
   const body = await response.json().catch(() => null);
+  if (response.status === 401 && (!isObject(body) || body.code !== "wrong_password")) {
+    notifyUnauthorizedResponse(401, `/ui/api/app-lock${path}`);
+  }
   if (!isObject(body)) {
     throw new AppLockApiError("The local service returned an invalid response.", response.status);
   }

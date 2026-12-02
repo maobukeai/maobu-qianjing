@@ -64,6 +64,7 @@ export interface MetricsSnapshot {
 export interface TrimMemoryEntryResult {
   profileId: string;
   ok: boolean;
+  running?: boolean;
   beforeBytes: number;
   afterBytes: number;
   freedBytes: number;
@@ -81,6 +82,15 @@ export interface HibernateActionResult {
   hibernated: string[];
   failed: Array<{ profileId: string; error: string }>;
 }
+
+type HibernateOutcome = "saved" | "unsaved" | "hibernated" | "skipped";
+
+export const hibernateOutcomeLabel: Record<HibernateOutcome, string> = {
+  saved: "Saved session and hibernated {profile}.",
+  unsaved: "Hibernated {profile}, but its session could not be saved.",
+  hibernated: "Hibernated {profile}.",
+  skipped: "{profile} was not running. Hibernation skipped.",
+};
 
 const VALID_WATERMARKS = new Set<string>(["normal", "elevated", "high", "critical"]);
 const METRICS_READ_TIMEOUT_MS = 10_000;
@@ -346,7 +356,8 @@ function normalizeTrimResult(raw: unknown): TrimMemoryEntryResult | null {
   );
   return {
     profileId,
-    ok: raw.ok !== false,
+    ok: raw.ok !== false && !(raw.cdpPurged === false && raw.workingSetTrimmed === false),
+    ...(typeof raw.running === "boolean" ? { running: raw.running } : {}),
     beforeBytes,
     afterBytes,
     freedBytes,
@@ -502,7 +513,7 @@ export async function updateProfileResourcePolicy(
   };
 }
 
-export async function trimProfileMemory(profileId: string): Promise<TrimMemoryActionResult> {
+export async function trimProfileMemory(profileId: string): Promise<TrimMemoryActionResult & { skipped: boolean }> {
   const body = await postMetricAction(`/ui/api/profiles/${encodeURIComponent(profileId)}/trim-memory`);
   const singleSource = isRecord(body.result) ? body.result : body;
   const results = Array.isArray(body.results)
@@ -518,7 +529,9 @@ export async function trimProfileMemory(profileId: string): Promise<TrimMemoryAc
     explicitFreed,
     results.reduce((sum, item) => sum + item.freedBytes, 0),
   );
-  return { ok: true, results, totalFreedBytes };
+  const entry = results.find(item => item.profileId === profileId);
+  if (!entry || (entry.running !== false && !entry.ok)) throw new Error("Could not trim browser memory.");
+  return { ok: true, results, totalFreedBytes, skipped: entry.running === false };
 }
 
 export async function trimAllProfilesMemory(): Promise<TrimMemoryActionResult> {
@@ -533,37 +546,31 @@ export async function trimAllProfilesMemory(): Promise<TrimMemoryActionResult> {
   return { ok: true, results, totalFreedBytes };
 }
 
-export async function hibernateProfile(profileId: string): Promise<HibernateActionResult> {
+export async function hibernateProfile(profileId: string): Promise<HibernateActionResult & { outcome: HibernateOutcome }> {
   const body = await postMetricAction(`/ui/api/profiles/${encodeURIComponent(profileId)}/hibernate`);
-  let hibernated: string[];
-  if (Array.isArray(body.hibernated)) {
-    hibernated = body.hibernated.filter((id): id is string => typeof id === "string");
-  } else if (
-    body.hibernated === false ||
-    body.status === "not_found" ||
-    body.status === "stop_failed" ||
-    (body.status === "not_running" && body.hibernated !== true)
-  ) {
-    hibernated = [];
-  } else {
-    hibernated = [profileId];
+  if (body.status === "not_running" || body.status === "not_found") {
+    return { ok: true, hibernated: [], failed: [], outcome: "skipped" };
   }
-  return {
-    ok: true,
-    hibernated,
-    failed: [],
-  };
+  const confirmed = Array.isArray(body.hibernated)
+    ? body.hibernated.includes(profileId)
+    : body.hibernated === true || body.status === "hibernated";
+  if (!confirmed || body.status === "stop_failed" || body.hibernated === false ||
+      (typeof body.profileId === "string" && body.profileId !== profileId)) {
+    throw new Error("Could not hibernate environment.");
+  }
+  const outcome = body.sessionCaptured === true ? "saved" : body.sessionCaptured === false ? "unsaved" : "hibernated";
+  return { ok: true, hibernated: [profileId], failed: [], outcome };
 }
 
 export async function hibernateProfilesBatch(
   input: { ids: string[] } | { all: true },
-): Promise<HibernateActionResult> {
+): Promise<HibernateActionResult & { skippedCount: number; unsavedCount: number }> {
   const body = await postMetricAction("/ui/api/profiles/hibernate-batch", input);
   const rows = Array.isArray(body.results) ? body.results.filter(isRecord) : [];
   const hibernated = Array.isArray(body.hibernated)
     ? body.hibernated.filter((id): id is string => typeof id === "string")
     : rows
-        .filter((row) => row.status === "hibernated" || row.hibernated === true)
+        .filter((row) => row.status === "hibernated" || (row.status === undefined && row.hibernated === true))
         .map((row) => asStr(row.profileId))
         .filter(Boolean);
   const failed = Array.isArray(body.failed)
@@ -575,7 +582,10 @@ export async function hibernateProfilesBatch(
         .filter((row) => row.status === "stop_failed")
         .map((row) => ({ profileId: asStr(row.profileId), error: asStr(row.error, "Hibernate failed") }))
         .filter((row) => !!row.profileId);
-  return { ok: true, hibernated, failed };
+  const skippedCount = asNum(body.skippedCount, rows.filter(row => row.status === "not_running" || row.status === "not_found").length);
+  const completed = new Set(hibernated);
+  const unsavedCount = rows.filter(row => completed.has(asStr(row.profileId)) && row.sessionCaptured === false).length;
+  return { ok: true, hibernated, failed, skippedCount, unsavedCount };
 }
 
 export interface UseResourceMonitorOptions {

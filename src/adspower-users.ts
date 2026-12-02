@@ -25,8 +25,8 @@ function fail(msg: string, status = 200) {
  * create→list round-trips and group filtering stay symmetric.
  */
 
-/** Fields `user/update` may change: the browser name, saved account credentials and the proxy. */
-export type ProfileEdits = Partial<Pick<Profile, "name" | "username" | "password" | "email" | "emailPassword" | "twofa" | "proxy">>;
+/** Fields `user/update` may change: browser name, group, platform, account credentials, and proxy. */
+export type ProfileEdits = Partial<Pick<Profile, "name" | "group" | "platform" | "username" | "password" | "email" | "emailPassword" | "twofa" | "proxy">>;
 function normalizeGroup(g: unknown): string {
     const s = String(g ?? "").trim();
     return s === "0" ? "" : s;
@@ -90,6 +90,10 @@ function editsFromUpdateBody(body: any): ProfileEdits {
     const edits: ProfileEdits = {};
     if (typeof body?.name === "string")
         edits.name = body.name;
+    if (body?.group_id !== undefined)
+        edits.group = normalizeGroup(body.group_id);
+    if (typeof body?.domain_name === "string")
+        edits.platform = body.domain_name;
     if (typeof body?.username === "string")
         edits.username = body.username;
     if (typeof body?.password === "string")
@@ -149,6 +153,8 @@ export async function handleUserApi(req: Request, launcher: Launcher, store: Pro
         const name = String(body?.group_name ?? "").trim();
         if (!name)
             return fail("missing group_name");
+        if (name.toLowerCase() === "all")
+            return fail("group name is reserved");
         {
             store.registerGroup(name);
         }

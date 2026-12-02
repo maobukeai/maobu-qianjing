@@ -533,6 +533,59 @@ pub(crate) fn plan_text_injections(
     Ok(planned)
 }
 
+#[derive(Default)]
+struct ClickJitterState {
+    left: Option<(i32, i32)>,
+    right: Option<(i32, i32)>,
+    middle: Option<(i32, i32)>,
+}
+
+const MSG_LBUTTONDOWN: u32 = 0x0201;
+const MSG_LBUTTONUP: u32 = 0x0202;
+const MSG_RBUTTONDOWN: u32 = 0x0204;
+const MSG_RBUTTONUP: u32 = 0x0205;
+const MSG_MBUTTONDOWN: u32 = 0x0207;
+const MSG_MBUTTONUP: u32 = 0x0208;
+
+fn resolve_button_jitter(
+    state: &mut ClickJitterState,
+    msg: u32,
+    max_px: i32,
+    rng: &mut impl rand::Rng,
+) -> (i32, i32) {
+    fn pick(max_px: i32, rng: &mut impl rand::Rng) -> (i32, i32) {
+        if max_px > 0 {
+            (
+                rng.random_range(-max_px..=max_px),
+                rng.random_range(-max_px..=max_px),
+            )
+        } else {
+            (0, 0)
+        }
+    }
+    match msg {
+        MSG_LBUTTONDOWN => {
+            let pair = pick(max_px, rng);
+            state.left = Some(pair);
+            pair
+        }
+        MSG_LBUTTONUP => state.left.take().unwrap_or((0, 0)),
+        MSG_RBUTTONDOWN => {
+            let pair = pick(max_px, rng);
+            state.right = Some(pair);
+            pair
+        }
+        MSG_RBUTTONUP => state.right.take().unwrap_or((0, 0)),
+        MSG_MBUTTONDOWN => {
+            let pair = pick(max_px, rng);
+            state.middle = Some(pair);
+            pair
+        }
+        MSG_MBUTTONUP => state.middle.take().unwrap_or((0, 0)),
+        _ => (0, 0),
+    }
+}
+
 #[cfg(windows)]
 mod win32_engine {
     use super::{
@@ -565,21 +618,21 @@ mod win32_engine {
             UI::{
                 Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
                 Input::KeyboardAndMouse::{
-                    GetAsyncKeyState, GetKeyboardLayout, RegisterHotKey, ToUnicodeEx,
+                    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, RegisterHotKey, ToUnicodeEx,
                     UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CAPITAL, VK_CONTROL,
                     VK_ESCAPE, VK_F12, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
                 },
                 WindowsAndMessaging::{
                     CallNextHookEx, ChildWindowFromPointEx, DispatchMessageW, EnumChildWindows,
-                    GetClientRect, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-                    PeekMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW,
-                    TranslateMessage, UnhookWindowsHookEx, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE,
-                    EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, HHOOK, KBDLLHOOKSTRUCT, MSG,
-                    MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-                    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CHAR, WM_HOTKEY,
-                    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
-                    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                    GetClientRect, GetForegroundWindow, GetMessageW, GetWindowRect,
+                    GetWindowThreadProcessId, PeekMessageW, PostMessageW, PostThreadMessageW,
+                    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, CWP_SKIPDISABLED,
+                    CWP_SKIPINVISIBLE, EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND, HHOOK,
+                    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE,
+                    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+                    WM_APP, WM_CHAR, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+                    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
                 },
             },
         },
@@ -637,6 +690,7 @@ mod win32_engine {
             alt_down: bool,
             chars: Vec<u16>,
         },
+        Shutdown,
     }
 
     #[derive(Clone, Debug)]
@@ -667,7 +721,7 @@ mod win32_engine {
         pub session_id: u64,
         pub master_profile_id: String,
         pub master_hwnd: isize,
-        pub active: AtomicBool,
+        pub active: Arc<AtomicBool>,
         pub paused_by_user: AtomicBool,
         pub paused_by_focus: AtomicBool,
         pub sync_mouse_click: AtomicBool,
@@ -738,7 +792,7 @@ mod win32_engine {
         if shift_down {
             state[VK_SHIFT.0 as usize] = 0x80;
         }
-        let caps_toggled = (unsafe { GetAsyncKeyState(VK_CAPITAL.0 as i32) } & 0x0001) != 0;
+        let caps_toggled = (unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 0x0001) != 0;
         if caps_toggled {
             state[VK_CAPITAL.0 as usize] = 0x01;
         }
@@ -1071,7 +1125,21 @@ mod win32_engine {
         {
             Some(candidate)
         } else {
-            find_chromium_render_child(slave_hwnd, &target.allowed_pids)
+            find_chromium_render_child(slave_hwnd, &target.allowed_pids).filter(|&render_hwnd| {
+                let mut screen_pt = POINT {
+                    x: client_x,
+                    y: client_y,
+                };
+                let mut rect = RECT::default();
+                unsafe {
+                    ClientToScreen(slave_hwnd, &mut screen_pt).as_bool()
+                        && GetWindowRect(render_hwnd, &mut rect).is_ok()
+                        && screen_pt.x >= rect.left
+                        && screen_pt.x < rect.right
+                        && screen_pt.y >= rect.top
+                        && screen_pt.y < rect.bottom
+                }
+            })
         };
         if let Some(child_hwnd) = child {
             let mut pt = POINT {
@@ -1101,6 +1169,7 @@ mod win32_engine {
         target: &VerifiedSlaveTarget,
         event: &CapturedEvent,
         click_pos_jitter_px: i32,
+        jitter_state: &mut super::ClickJitterState,
         rng: &mut impl Rng,
     ) -> bool {
         // Second-pass live verification before every single PostMessageW call.
@@ -1109,6 +1178,7 @@ mod win32_engine {
         }
         let slave_hwnd = HWND(target.hwnd_raw as *mut c_void);
         match event {
+            CapturedEvent::Shutdown => return true,
             CapturedEvent::MouseButton {
                 msg,
                 rel_x,
@@ -1119,14 +1189,8 @@ mod win32_engine {
                 if unsafe { GetClientRect(slave_hwnd, &mut rect) }.is_err() {
                     return false;
                 }
-                let (dx, dy) = if click_pos_jitter_px > 0 {
-                    (
-                        rng.random_range(-click_pos_jitter_px..=click_pos_jitter_px),
-                        rng.random_range(-click_pos_jitter_px..=click_pos_jitter_px),
-                    )
-                } else {
-                    (0, 0)
-                };
+                let (dx, dy) =
+                    super::resolve_button_jitter(jitter_state, *msg, click_pos_jitter_px, rng);
                 let Some((cx, cy)) = map_relative_point(
                     *rel_x,
                     *rel_y,
@@ -1367,10 +1431,21 @@ mod win32_engine {
 
     struct SyncRuntime {
         next_session_id: u64,
+        starting: bool,
         session: Option<ActiveSession>,
         last_stop_reason: Option<String>,
         status_emitter: Option<StatusEmitter>,
         injection_cancel: Arc<AtomicBool>,
+    }
+
+    struct StartingResetGuard<'a>(&'a Mutex<SyncRuntime>);
+
+    impl Drop for StartingResetGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut runtime) = self.0.lock() {
+                runtime.starting = false;
+            }
+        }
     }
 
     pub(crate) struct ControllerInner {
@@ -1383,6 +1458,7 @@ mod win32_engine {
             Self {
                 runtime: Mutex::new(SyncRuntime {
                     next_session_id: 1,
+                    starting: false,
                     session: None,
                     last_stop_reason: None,
                     status_emitter: None,
@@ -1473,6 +1549,7 @@ mod win32_engine {
                 .name(format!("maobu-sync-slave-{}", target.profile_id))
                 .spawn(move || {
                     let mut rng = rand::rng();
+                    let mut jitter_state = super::ClickJitterState::default();
                     while let Ok(event) = rx.recv() {
                         if !shared.active.load(Ordering::Acquire) {
                             break;
@@ -1495,6 +1572,7 @@ mod win32_engine {
                             &worker_target,
                             &event,
                             shared.click_pos_jitter_px,
+                            &mut jitter_state,
                             &mut rng,
                         ) {
                             shared.forwarded_events.fetch_add(1, Ordering::Relaxed);
@@ -1558,12 +1636,17 @@ mod win32_engine {
                     .runtime
                     .lock()
                     .map_err(|_| "sync state lock failed".to_owned())?;
+                if runtime.starting {
+                    return Err("window synchronizer is already starting".to_owned());
+                }
+                runtime.starting = true;
                 runtime.status_emitter = Some(status_emitter);
                 runtime.last_stop_reason = None;
                 let id = runtime.next_session_id;
                 runtime.next_session_id = runtime.next_session_id.saturating_add(1);
                 id
             };
+            let _starting_guard = StartingResetGuard(&self.runtime);
 
             let (event_tx, event_rx) = mpsc::sync_channel::<CapturedEvent>(HOOK_CHANNEL_CAPACITY);
             let fg_now = unsafe { GetForegroundWindow() };
@@ -1574,7 +1657,7 @@ mod win32_engine {
                 session_id,
                 master_profile_id: master.profile_id.clone(),
                 master_hwnd: master.hwnd_raw,
-                active: AtomicBool::new(true),
+                active: Arc::new(AtomicBool::new(true)),
                 paused_by_user: AtomicBool::new(false),
                 paused_by_focus: AtomicBool::new(initially_paused_by_focus),
                 sync_mouse_click: AtomicBool::new(config.sync_mouse_click),
@@ -1601,13 +1684,17 @@ mod win32_engine {
             let slaves_arc = Arc::new(RwLock::new(worker_handles));
 
             // Spawn fan-out dispatcher thread (bounded channel -> per-slave FIFO workers).
+            // Never capture `Arc<HookShared>` here: `HookShared` owns `event_tx`, so keeping a
+            // clone inside the dispatcher would keep `event_rx.recv()` open forever on shutdown.
             let fanout_slaves = Arc::clone(&slaves_arc);
-            let fanout_shared = Arc::clone(&shared);
+            let fanout_active = Arc::clone(&shared.active);
             let dispatcher_thread = thread::Builder::new()
                 .name("maobu-win32-sync-fanout".to_owned())
                 .spawn(move || {
                     while let Ok(event) = event_rx.recv() {
-                        if !fanout_shared.active.load(Ordering::Acquire) {
+                        if matches!(event, CapturedEvent::Shutdown)
+                            || !fanout_active.load(Ordering::Acquire)
+                        {
                             break;
                         }
                         if let Ok(list) = fanout_slaves.read() {
@@ -1765,12 +1852,28 @@ mod win32_engine {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     shared.active.store(false, Ordering::Release);
+                    if let Ok(mut list) = slaves_arc.write() {
+                        list.clear();
+                    }
+                    let _ = shared.event_tx.try_send(CapturedEvent::Shutdown);
                     let _ = hook_thread.join();
                     let _ = dispatcher_thread.join();
                     return Err(error);
                 }
                 Err(_) => {
                     shared.active.store(false, Ordering::Release);
+                    if let Ok(mut list) = slaves_arc.write() {
+                        list.clear();
+                    }
+                    let tid = shared.hook_thread_id.load(Ordering::Acquire);
+                    if tid != 0 {
+                        unsafe {
+                            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    let _ = shared.event_tx.try_send(CapturedEvent::Shutdown);
+                    let _ = hook_thread.join();
+                    let _ = dispatcher_thread.join();
                     return Err("timed out starting Win32 sync hook thread".to_owned());
                 }
             }
@@ -1963,6 +2066,7 @@ mod win32_engine {
                 if let Ok(mut list) = session.slaves.write() {
                     list.clear();
                 }
+                let _ = session.shared.event_tx.try_send(CapturedEvent::Shutdown);
                 // Do not self-join `hook_thread` since we are currently executing on it.
                 let _ = session.hook_thread.take();
                 session.dispatcher_thread.take()
@@ -1994,6 +2098,7 @@ mod win32_engine {
                 if let Ok(mut list) = session.slaves.write() {
                     list.clear();
                 }
+                let _ = session.shared.event_tx.try_send(CapturedEvent::Shutdown);
                 let tid = session.shared.hook_thread_id.load(Ordering::Acquire);
                 if tid != 0 {
                     unsafe {
@@ -2628,5 +2733,58 @@ mod tests {
             render_safe_template("你好 {{name}} 🚀 #{{index}}", 3, "店铺A", "99").unwrap();
         assert_eq!(unicode, "你好 店铺A 🚀 #3");
         assert!(unicode.encode_utf16().count() > unicode.chars().count());
+    }
+
+    #[test]
+    fn button_jitter_pairs_down_and_up_offsets() {
+        let mut rng = rand::rng();
+        let mut state = ClickJitterState::default();
+        let down = resolve_button_jitter(&mut state, MSG_LBUTTONDOWN, 4, &mut rng);
+        assert!((-4..=4).contains(&down.0) && (-4..=4).contains(&down.1));
+        let up = resolve_button_jitter(&mut state, MSG_LBUTTONUP, 4, &mut rng);
+        assert_eq!(down, up);
+        assert_eq!(
+            resolve_button_jitter(&mut state, MSG_LBUTTONUP, 4, &mut rng),
+            (0, 0)
+        );
+
+        let r_down = resolve_button_jitter(&mut state, MSG_RBUTTONDOWN, 3, &mut rng);
+        let m_down = resolve_button_jitter(&mut state, MSG_MBUTTONDOWN, 3, &mut rng);
+        assert_eq!(
+            resolve_button_jitter(&mut state, MSG_RBUTTONUP, 3, &mut rng),
+            r_down
+        );
+        assert_eq!(
+            resolve_button_jitter(&mut state, MSG_MBUTTONUP, 3, &mut rng),
+            m_down
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fanout_dispatcher_exits_promptly_without_channel_deadlock() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        };
+        use std::time::Duration;
+        let (tx, rx) = mpsc::sync_channel::<win32_engine::CapturedEvent>(8);
+        let active = Arc::new(AtomicBool::new(true));
+        let fanout_active = Arc::clone(&active);
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            while let Ok(ev) = rx.recv() {
+                if matches!(ev, win32_engine::CapturedEvent::Shutdown)
+                    || !fanout_active.load(Ordering::Acquire)
+                {
+                    break;
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        active.store(false, Ordering::Release);
+        let _ = tx.try_send(win32_engine::CapturedEvent::Shutdown);
+        assert!(done_rx.recv_timeout(Duration::from_secs(1)).is_ok());
+        handle.join().unwrap();
     }
 }

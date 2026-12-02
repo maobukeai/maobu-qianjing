@@ -14,6 +14,7 @@ import { importBuffers, importInbox, watchInbox } from "./inbox.ts";
 import { ensureStateDirectories, resolveStateRoot, statePaths, type StatePaths } from "./paths.ts";
 import { migrateLegacyState, type LegacyMigrationResult, type MigrationOptions } from "./migration.ts";
 import { AppConfigStore } from "./app-config.ts";
+import { AppLockService } from "./app-lock.ts";
 import { AppSettingsStore, resolveBatchLaunchMemoryGuardSettings, resolveOpenStartPageOnLaunch } from "./app-settings.ts";
 import { createLocalProxyPreflight } from "./local-proxy-preflight.ts";
 import { createLaunchPolicyResolver } from "./launcher/resource-policy.ts";
@@ -425,8 +426,9 @@ async function startLocalServer(
   const requestedWorkspaceId = flag(rest, "workspace-id");
   if (requestedWorkspaceId && requestedWorkspaceId !== workspaceManagement.currentId()) throw new Error("The desktop workspace does not match its data directory");
   if (workspaceManagement.catalog.activeId() === workspaceManagement.currentId()) workspaceManagement.catalog.setActive(workspaceManagement.currentId());
+  const appLock = new AppLockService({ home: workspaceHome });
   const automationServer = desktopAccess?.automationToken ? serveDesktopAutomationApi({
-    launcher, store, lifecycleAdmission: admission, appConfig, workspaceManagement, automationToken: desktopAccess.automationToken,
+    launcher, store, lifecycleAdmission: admission, appConfig, workspaceManagement, automationToken: desktopAccess.automationToken, appLock,
   }) : undefined;
   const server = serveDashboard({
     launcher, store, port: Number(flag(rest, "port") ?? 50400), lifecycleAdmission: admission, appConfig, paths,
@@ -435,6 +437,7 @@ async function startLocalServer(
     accessToken: standaloneAccessToken,
     resourcePolicies,
     appSettings: preferences,
+    appLock,
   });
   if (!health && standaloneAccessToken && server.port) {
     console.log(`dashboard access URL: http://127.0.0.1:${server.port}/?token=${standaloneAccessToken}`);

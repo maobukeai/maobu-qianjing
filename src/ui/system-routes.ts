@@ -122,10 +122,9 @@ export async function handleSystemUiRoutes(
       rejected.headers.set("Cache-Control", "no-store");
       return rejected;
     }
-    const body = (await req.json().catch(() => ({}))) as { language?: unknown };
-    const language = typeof body.language === "string" && SHELL_LANGUAGE_PATTERN.test(body.language)
-      ? body.language
-      : "en-US";
+    const body = await req.json().catch(() => null);
+    if (typeof body?.language !== "string") return noStoreJson({ ok: false, error: "A language tag is required" }, 400);
+    const language = SHELL_LANGUAGE_PATTERN.test(body.language) ? body.language : "en-US";
     try {
       writeShellLanguage(options.paths, language);
     } catch {

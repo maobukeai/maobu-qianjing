@@ -9,7 +9,7 @@ import type { ScriptSupervisor } from "./scripts.ts";
 import { validAgentAuthorization } from "./agent-control.ts";
 import { WorkspaceCatalog, plainDirectory, workspaceEntryExists, writeWorkspaceJson } from "./workspaces.ts";
 import { renameWithWindowsRetrySync } from "./windows-rename.ts";
-import { validateBackupPassword, WorkspaceBackupService } from "./workspace-backups.ts";
+import { validateBackupPassword, WorkspaceBackupService, WORKSPACE_DATA_ENTRIES } from "./workspace-backups.ts";
 import { WorkspaceBusyError, WorkspaceMaintenance, workspaceRequestMutates } from "./workspace-maintenance.ts";
 import { recoverWorkspaceUploads, stageWorkspaceUpload } from "./workspace-upload-staging.ts";
 import { GROUP_DISCLOSURE_KEY, isGroupDisclosureValue } from "./profile-group-state.ts";
@@ -79,7 +79,7 @@ export class WorkspaceManagement {
   private cleanups = new Set<Promise<unknown>>();
   private pendingMutations = new Set<Promise<void>>();
   private activationRelease: (() => void) | null = null;
-  private overviewScan?: { time: number; promise: Promise<number> };
+  private overviewScan?: { expiresAt: number; promise: Promise<number> };
   private preferenceWrite: Promise<unknown> = Promise.resolve();
 
   constructor(readonly options: WorkspaceManagementOptions) {
@@ -137,8 +137,7 @@ export class WorkspaceManagement {
   private scriptRunning(): boolean { const run = this.scripts?.status(); return !!run && run.status !== "finished"; }
   private async assertIdle(): Promise<void> {
     if (this.scriptRunning()) throw new WorkspaceBusyError("Stop the running script before backing up or switching this workspace.");
-    const ids = new Set([...this.options.store.listProfiles().map((p) => p.id), ...this.options.store.listTrashed().map((p) => p.id), ...this.options.store.listLaunches().map((p) => p.profileId)]);
-    if (this.options.store.listLaunches().length || [...ids].some((id) => this.options.launcher.profileDeletionBlocked(id))) {
+    if (this.options.store.listLaunches().length || this.options.store.listAllProfileIds().some((id) => this.options.launcher.profileDeletionBlocked(id))) {
       throw new WorkspaceBusyError("Close running browsers and wait for pending browser operations before continuing.");
     }
   }
@@ -212,7 +211,7 @@ export class WorkspaceManagement {
       const pending = this.preferenceWrite.then(async () => {
         const values = await this.preferences();
         values[body.key as string] = body.value as string;
-        this.catalog.pathFor(this.currentId());
+        this.currentId();
         writeWorkspaceJson(join(this.options.paths.root, "workspace-settings.json"), { version: 1, values });
       });
       this.preferenceWrite = pending.catch(() => {});
@@ -221,7 +220,7 @@ export class WorkspaceManagement {
   }
 
   private async workspaceBytes(): Promise<number> {
-    if (this.overviewScan && Date.now() - this.overviewScan.time < 10_000) return this.overviewScan.promise;
+    if (this.overviewScan && Date.now() < this.overviewScan.expiresAt) return this.overviewScan.promise;
     const root = this.options.paths.root;
     const scan = async (path: string): Promise<number> => {
       let entry;
@@ -229,18 +228,27 @@ export class WorkspaceManagement {
       if (entry.isSymbolicLink()) return 0;
       if (entry.isFile()) return entry.size;
       if (!entry.isDirectory()) return 0;
+      let children: string[];
+      try { children = await readdir(path); }
+      catch (error: any) { if (error?.code === "ENOENT") return 0; throw error; }
       let bytes = 0;
-      for (const child of await readdir(path)) bytes += await scan(join(path, child));
+      for (const child of children) bytes += await scan(join(path, child));
       return bytes;
     };
     const promise = (async () => {
       let bytes = 0;
-      for (const name of ["profiles.sqlite", "profiles.sqlite-wal", "profiles.sqlite-shm", "profiles", "extensions", "custom-scripts", "inbox", "config.json", "shell.json"])
+      for (const name of [...WORKSPACE_DATA_ENTRIES, "profiles.sqlite-wal", "profiles.sqlite-shm", "inbox"])
         bytes += await scan(join(root, name));
       return bytes;
     })();
-    this.overviewScan = { time: Date.now(), promise };
-    try { return await promise; } catch (error) { this.overviewScan = undefined; throw error; }
+    // Share even a long-running scan. The cache lifetime starts after it finishes.
+    const scanResult = { expiresAt: Infinity, promise };
+    this.overviewScan = scanResult;
+    try {
+      const bytes = await promise;
+      scanResult.expiresAt = Date.now() + 10_000;
+      return bytes;
+    } catch (error) { this.overviewScan = undefined; throw error; }
   }
 
   async overview(): Promise<Record<string, unknown>> {
@@ -249,7 +257,7 @@ export class WorkspaceManagement {
     return {
       ok: true, workspaceId: this.currentId(), root: this.options.paths.root,
       profileCount: this.options.store.count(), groupCount: this.options.store.listGroups().length,
-      trashCount: this.options.store.listTrashed().length, runningCount: this.options.store.listLaunches().length,
+      trashCount: this.options.store.countTrashed(), runningCount: this.options.store.listLaunches().length,
       bytes: await this.workspaceBytes(), freeBytes: await this.options.launcher.dataDriveFreeBytes(),
       lastBackupAt: records.reduce((latest, record) => Math.max(latest, Number(record.createdAt) || 0), 0) || null,
       backupBusy: this.backups.busy() || !!this.upload, uploading: !!this.upload, maintenance: this.maintenance.label(), scriptRunning: !!run && run.status !== "finished",
@@ -268,6 +276,9 @@ export class WorkspaceManagement {
         await this.scripts?.stop();
         const launches = this.options.store.listLaunches();
         const stopped = await Promise.allSettled(launches.map(async (launch) => {
+          if (typeof (this.options.launcher as { captureLocalSession?: unknown }).captureLocalSession === "function") {
+            await this.options.launcher.captureLocalSession(launch.profileId, { timeoutMs: 8_000 }).catch(() => false);
+          }
           if (!await this.options.launcher.stop(launch.profileId)) throw new Error("A browser could not be closed safely");
           await this.options.launcher.cacheCleanupSettled(launch.profileId);
         }));
@@ -313,7 +324,7 @@ export class WorkspaceManagement {
       } catch { throw new Error("Backup password must contain at least 10 characters and at most 1024 UTF-8 bytes."); }
       password = validateBackupPassword(decoded);
     }
-    this.catalog.pathFor(this.currentId());
+    this.currentId();
     await this.uploadRecovery;
     const staging = await stageWorkspaceUpload(this.backups.directory);
     let restoring = false;
@@ -369,7 +380,7 @@ export class WorkspaceManagement {
     if (!this.authorized(request)) return json({ ok: false, error: "Workspace authorization failed" }, 401);
     try {
       if (url.pathname === PREFIX + "s" && request.method === "GET")
-        return json({ ok: true, currentId: this.currentId(), activeId: this.catalog.activeId(), workspaces: this.catalog.list() });
+        return json({ ok: true, ...this.catalog.snapshot() });
       if (url.pathname === PREFIX + "s" && request.method === "POST") {
         const body = await this.body(request);
         return await this.maintenance.mutation(async () => json({ ok: true, workspace: this.catalog.create(body as any) }, 201));
@@ -377,8 +388,13 @@ export class WorkspaceManagement {
       if (url.pathname === PREFIX + "s/activation/cancel" && request.method === "POST") {
         await this.body(request);
         if (this.activationRelease) {
-          this.catalog.setActive(this.currentId());
-          this.activationRelease(); this.activationRelease = null;
+          try {
+            this.catalog.setActive(this.currentId());
+          } finally {
+            const release = this.activationRelease;
+            this.activationRelease = null;
+            release?.();
+          }
         }
         return json({ ok: true });
       }

@@ -490,7 +490,7 @@ pub(crate) fn plan_window_placements(
             return Ok(placements);
         }
 
-        let ratio = req.master_ratio.unwrap_or(0.50).clamp(0.35, 0.75);
+        let ratio = req.master_ratio.unwrap_or(0.50).clamp(0.30, 0.75);
         let available_w = (inner.width() - gap_px).max(2);
         let mut master_w = ((available_w as f64) * ratio).round() as i32;
         let min_slave_w = MIN_TILE_WIDTH.min(available_w / 2);
@@ -615,7 +615,7 @@ mod win32 {
                 },
             },
             UI::{
-                HiDpi::GetDpiForSystem,
+                HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
                 WindowsAndMessaging::{
                     BeginDeferWindowPos, BringWindowToTop, DeferWindowPos, EndDeferWindowPos,
                     GetForegroundWindow, GetWindowLongW, GetWindowRect, IsIconic, IsZoomed,
@@ -629,7 +629,14 @@ mod win32 {
 
     const MONITORINFOF_PRIMARY: u32 = 1;
 
-    fn query_monitor_dpi() -> u32 {
+    fn query_monitor_dpi(hmon: HMONITOR) -> u32 {
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+            && dpi_x > 0
+        {
+            return dpi_x;
+        }
         let sys_dpi = unsafe { GetDpiForSystem() };
         if sys_dpi > 0 {
             sys_dpi
@@ -672,7 +679,7 @@ mod win32 {
         } else {
             short_name.to_owned()
         };
-        let dpi = query_monitor_dpi();
+        let dpi = query_monitor_dpi(hmon);
         let scale_percent = ((dpi as f64 / 96.0) * 100.0).round() as u32;
         out.push(MonitorInfo {
             id,
@@ -849,8 +856,14 @@ mod win32 {
             plan_window_placements(req, &monitors, &ordered_ids, active_mon.as_deref())?;
         let restore_minimized = req.restore_minimized.unwrap_or(true);
 
+        let monitor_dpi_by_id: HashMap<&str, u32> = monitors
+            .iter()
+            .map(|monitor| (monitor.id.as_str(), monitor.dpi))
+            .collect();
+
         // Prepare live windows: restore minimized/maximized before atomic DeferWindowPos commit.
-        let mut commit_items: Vec<(&VerifiedManagedWindow, String, RectPx, RectPx)> = Vec::new();
+        let mut commit_items: Vec<(&VerifiedManagedWindow, String, RectPx, RectPx, bool)> =
+            Vec::new();
         for (target, (monitor_id, desired_rect)) in targets.iter().zip(placements) {
             if !verify_live_window(target.hwnd_raw, &target.allowed_pids, target.expected_class) {
                 skipped.push(target.profile_id.clone());
@@ -867,9 +880,16 @@ mod win32 {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
             }
+            let current_mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let current_dpi = query_monitor_dpi(current_mon);
+            let target_dpi = monitor_dpi_by_id
+                .get(monitor_id.as_str())
+                .copied()
+                .unwrap_or(current_dpi);
+            let cross_dpi = current_dpi != target_dpi;
             let insets = query_shadow_insets(hwnd);
             let compensated = compensate_rect_for_shadow(desired_rect, insets);
-            commit_items.push((target, monitor_id, desired_rect, compensated));
+            commit_items.push((target, monitor_id, desired_rect, compensated, cross_dpi));
         }
 
         if commit_items.is_empty() {
@@ -885,10 +905,11 @@ mod win32 {
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
         let mut fallback_items = Vec::new();
         let mut arranged = Vec::with_capacity(commit_items.len());
+        let mut cross_dpi_realign: Vec<(&VerifiedManagedWindow, RectPx)> = Vec::new();
         match unsafe { BeginDeferWindowPos(commit_items.len() as i32) } {
             Ok(mut hdwp) => {
                 let mut defer_failed = false;
-                for &(target, ref monitor_id, desired_rect, comp) in &commit_items {
+                for &(target, ref monitor_id, desired_rect, comp, cross_dpi) in &commit_items {
                     let hwnd = HWND(target.hwnd_raw as *mut c_void);
                     match unsafe {
                         DeferWindowPos(
@@ -910,6 +931,9 @@ mod win32 {
                                 monitor_id: monitor_id.clone(),
                                 rect: desired_rect,
                             });
+                            if cross_dpi {
+                                cross_dpi_realign.push((target, desired_rect));
+                            }
                         }
                         Err(_) => {
                             defer_failed = true;
@@ -919,6 +943,7 @@ mod win32 {
                 }
                 if defer_failed || unsafe { EndDeferWindowPos(hdwp) }.is_err() {
                     arranged.clear();
+                    cross_dpi_realign.clear();
                     fallback_items = commit_items;
                 }
             }
@@ -927,7 +952,7 @@ mod win32 {
             }
         }
 
-        for (target, monitor_id, desired_rect, comp) in fallback_items {
+        for (target, monitor_id, desired_rect, comp, cross_dpi) in fallback_items {
             let hwnd = HWND(target.hwnd_raw as *mut c_void);
             let res = unsafe {
                 SetWindowPos(
@@ -947,9 +972,34 @@ mod win32 {
                     monitor_id,
                     rect: desired_rect,
                 });
+                if cross_dpi {
+                    cross_dpi_realign.push((target, desired_rect));
+                }
             } else {
                 skipped.push(target.profile_id.clone());
             }
+        }
+
+        // Second pass for windows that crossed monitors with differing DPI: Windows applies WM_DPICHANGED
+        // during the first move, so re-query DWM shadow insets at the target DPI and re-commit exact bounds.
+        for (target, desired_rect) in cross_dpi_realign {
+            if !verify_live_window(target.hwnd_raw, &target.allowed_pids, target.expected_class) {
+                continue;
+            }
+            let hwnd = HWND(target.hwnd_raw as *mut c_void);
+            let post_insets = query_shadow_insets(hwnd);
+            let comp = compensate_rect_for_shadow(desired_rect, post_insets);
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    comp.left,
+                    comp.top,
+                    comp.width().max(1),
+                    comp.height().max(1),
+                    flags,
+                )
+            };
         }
 
         Ok(ArrangeResult {

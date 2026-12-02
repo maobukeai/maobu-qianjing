@@ -343,7 +343,8 @@ export class AppLockService {
   readonly configPath: string;
   readonly statePath: string;
   private readonly now: () => number;
-  private readonly emitEvent?: (type: string, payload: Record<string, unknown>) => void;
+  private emitEvent?: (type: string, payload: Record<string, unknown>) => void;
+  private readonly lockListeners = new Set<() => void>();
   private config: AppLockConfigRecord | null = null;
   private failureState: AppLockFailureState = defaultFailureState();
   private locked = false;
@@ -420,6 +421,27 @@ export class AppLockService {
     this.persistFailureState();
   }
 
+  setEventEmitter(emitEvent: (type: string, payload: Record<string, unknown>) => void): void {
+    this.emitEvent = emitEvent;
+  }
+
+  onLock(listener: () => void): () => void {
+    this.lockListeners.add(listener);
+    return () => {
+      this.lockListeners.delete(listener);
+    };
+  }
+
+  private notifyLocked(): void {
+    for (const listener of [...this.lockListeners]) {
+      try {
+        listener();
+      } catch {
+        // Lock listeners must never interfere with lock transitions.
+      }
+    }
+  }
+
   private notifyChanged(reason: string): void {
     if (!this.emitEvent) return;
     try {
@@ -458,6 +480,7 @@ export class AppLockService {
       const elapsedMs = this.now() - this.lastActivityAt;
       if (elapsedMs >= timeoutMinutes * 60_000) {
         this.locked = true;
+        this.notifyLocked();
         this.notifyChanged("idle_timeout");
       }
     }
@@ -646,6 +669,7 @@ export class AppLockService {
     }
     if (!this.locked) {
       this.locked = true;
+      this.notifyLocked();
       this.notifyChanged("manual_lock");
     }
     return this.status();

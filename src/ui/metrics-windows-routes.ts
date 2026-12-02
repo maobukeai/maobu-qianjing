@@ -150,6 +150,7 @@ function handleMetricsStream(req: Request, options: UiRuntimeOptions): Response 
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let unsubscribe: (() => void) | undefined;
+  let unsubscribeAppLock: (() => void) | undefined;
 
   const cleanup = () => {
     if (closed) return;
@@ -162,6 +163,9 @@ function handleMetricsStream(req: Request, options: UiRuntimeOptions): Response 
     const detach = unsubscribe;
     unsubscribe = undefined;
     detach?.();
+    const detachLock = unsubscribeAppLock;
+    unsubscribeAppLock = undefined;
+    detachLock?.();
     const ctrl = controllerRef;
     controllerRef = null;
     if (ctrl) {
@@ -211,6 +215,12 @@ function handleMetricsStream(req: Request, options: UiRuntimeOptions): Response 
         if (closed) {
           unsubscribe?.();
           unsubscribe = undefined;
+          return;
+        }
+        unsubscribeAppLock = options.appLock?.onLock(cleanup);
+        if (closed) {
+          unsubscribeAppLock?.();
+          unsubscribeAppLock = undefined;
           return;
         }
 

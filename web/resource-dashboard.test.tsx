@@ -288,7 +288,7 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
     const actions: ResourceDashboardActions = {
       trimProfile: async (id) => {
         called.push(`trim:${id}`);
-        return { ok: true, results: [], totalFreedBytes: 120 * 1024 * 1024 };
+        return { ok: true, results: [], totalFreedBytes: 120 * 1024 * 1024, skipped: false };
       },
       trimAll: async () => {
         called.push("trim:all");
@@ -296,11 +296,11 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
       },
       hibernate: async (id) => {
         called.push(`hib:${id}`);
-        return { ok: true, hibernated: [id], failed: [] };
+        return { ok: true, hibernated: [id], failed: [], outcome: "unsaved" };
       },
       hibernateAll: async () => {
         called.push("hib:all");
-        return { ok: true, hibernated: ["p1", "p2"], failed: [] };
+        return { ok: true, hibernated: ["p1"], failed: [{ profileId: "p2", error: "stop failed" }], skippedCount: 0, unsavedCount: 1 };
       },
       wake: async (id) => {
         called.push(`wake:${id}`);
@@ -355,6 +355,13 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
     await h.flush();
     expect(called).toContain("trim:all");
     expect(h.container.textContent).toContain("240 MB");
+
+    const button = (label: string) => [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === label)!;
+    await act(async () => { button("Hibernate").click(); });
+    expect(h.container.querySelector(".tools-notice")?.textContent).toBe("Hibernated CPU Runner, but its session could not be saved.");
+    await act(async () => { button("Hibernate all").click(); });
+    expect(h.container.querySelector(".tools-notice")?.textContent).toContain("Hibernated 1, skipped 0, failed 1.");
+    expect(h.container.querySelector(".tools-notice")?.textContent).toContain("Unsaved sessions (1).");
 
     // Trigger Wake on hibernated p3
     const wakeBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -508,9 +515,38 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
 
     const idleHibernate = await hibernateProfile("p2");
     expect(idleHibernate.hibernated).toEqual([]);
+    expect(idleHibernate.outcome).toBe("skipped");
 
     const batchHibernate = await hibernateProfilesBatch({ all: true });
     expect(batchHibernate.hibernated).toEqual(["p1"]);
     expect(batchHibernate.failed).toEqual([{ profileId: "p3", error: "Hibernate failed" }]);
+    expect(batchHibernate.skippedCount).toBe(1);
+    expect(batchHibernate.unsavedCount).toBe(0);
+  });
+
+  test("resource action receipts distinguish stopped environments and failed session captures", async () => {
+    let response: Record<string, unknown> = {};
+    const h = await createHarness((async () => Response.json({ ok: true, ...response })) as unknown as typeof fetch);
+    dispose = h.cleanup;
+    response = { result: { running: false, cdpPurged: false, workingSetTrimmed: false } };
+    expect((await trimProfileMemory("p1")).skipped).toBe(true);
+    response = { result: { running: true, cdpPurged: false, workingSetTrimmed: false } };
+    await expect(trimProfileMemory("p1")).rejects.toThrow("Could not trim browser memory.");
+    response = { status: "hibernated", hibernated: true, sessionCaptured: false };
+    expect((await hibernateProfile("p1")).outcome).toBe("unsaved");
+    response.sessionCaptured = true;
+    expect((await hibernateProfile("p1")).outcome).toBe("saved");
+    response = { hibernated: ["p1"] };
+    expect((await hibernateProfile("p1")).outcome).toBe("hibernated");
+    response = { status: "not_running", hibernated: true, sessionCaptured: false };
+    expect((await hibernateProfile("p1")).outcome).toBe("skipped");
+    response = { results: [
+      { profileId: "p1", status: "hibernated", hibernated: true, sessionCaptured: false },
+      { profileId: "p2", status: "not_running", hibernated: true, sessionCaptured: false },
+    ] };
+    const batch = await hibernateProfilesBatch({ all: true });
+    expect(batch.hibernated).toEqual(["p1"]);
+    expect(batch.skippedCount).toBe(1);
+    expect(batch.unsavedCount).toBe(1);
   });
 });

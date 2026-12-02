@@ -64,8 +64,64 @@ const RISK_CODE_ORDER: Record<ProxyRiskCode, number> = {
   duplicate_exit_ip: 5,
 };
 
+const PLATFORM_ALIASES: Record<string, string> = {
+  x: "x.com",
+  "x.com": "x.com",
+  twitter: "x.com",
+  "twitter.com": "x.com",
+  instagram: "instagram.com",
+  "instagram.com": "instagram.com",
+  facebook: "facebook.com",
+  "facebook.com": "facebook.com",
+  tiktok: "tiktok.com",
+  "tiktok.com": "tiktok.com",
+  reddit: "reddit.com",
+  "reddit.com": "reddit.com",
+  telegram: "telegram.org",
+  "telegram.org": "telegram.org",
+  "web.telegram.org": "telegram.org",
+  "t.me": "telegram.org",
+  linkedin: "linkedin.com",
+  "linkedin.com": "linkedin.com",
+  youtube: "youtube.com",
+  "youtube.com": "youtube.com",
+  threads: "threads.com",
+  "threads.com": "threads.com",
+  "threads.net": "threads.com",
+  pinterest: "pinterest.com",
+  "pinterest.com": "pinterest.com",
+  snapchat: "snapchat.com",
+  "snapchat.com": "snapchat.com",
+  discord: "discord.com",
+  "discord.com": "discord.com",
+  twitch: "twitch.tv",
+  "twitch.tv": "twitch.tv",
+  gmail: "google.com",
+  "mail.google.com": "google.com",
+  "accounts.google.com": "google.com",
+  "google.com": "google.com",
+  amazon: "amazon.com",
+  "amazon.com": "amazon.com",
+  ebay: "ebay.com",
+  "ebay.com": "ebay.com",
+  etsy: "etsy.com",
+  "etsy.com": "etsy.com",
+};
+
 function normalizePlatform(raw: string): string {
-  return raw.trim().toLowerCase();
+  let value = raw.trim().toLowerCase();
+  if (!value) return "";
+  if (/^https?:\/\//.test(value)) {
+    try {
+      value = new URL(value).hostname.toLowerCase();
+    } catch {
+      value = value.replace(/^https?:\/\//, "").split(/[/?#]/)[0] ?? "";
+    }
+  } else {
+    value = value.split(/[/?#]/)[0] ?? "";
+  }
+  value = value.replace(/^www\./, "").replace(/\.$/, "");
+  return PLATFORM_ALIASES[value] ?? value;
 }
 
 function toProfileRef(binding: ProxyVaultRiskBindingInput): ProxyVaultRiskProfileRef {

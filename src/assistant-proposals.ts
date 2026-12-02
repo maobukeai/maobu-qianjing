@@ -2456,7 +2456,7 @@ export class AssistantProposalRegistry {
                   });
                   return;
                 }
-                await launcher.captureLocalSession(item.profileId);
+                const captured = await launcher.captureLocalSession(item.profileId);
                 const stopped = await launcher.stop(item.profileId, launch);
                 if (!stopped) {
                   recordItem(index, {
@@ -2472,7 +2472,7 @@ export class AssistantProposalRegistry {
                 recordItem(index, {
                   ...base,
                   status: "succeeded",
-                  detail: "Session saved & browser stopped",
+                  detail: captured ? "Session saved & browser stopped" : "Browser stopped (session could not be saved)",
                   finishedAt: this.now(),
                 });
                 return;

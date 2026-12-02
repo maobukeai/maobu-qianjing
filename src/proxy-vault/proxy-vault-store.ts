@@ -11,6 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { parse as parseCsv } from "csv-parse/sync";
 import { canonicalIp } from "../ip.ts";
+import { syncFirefoxTimezone } from "../firefox-config.ts";
 import { isSafeProfileId, PROFILE_ID_ERROR } from "../profile-id.ts";
 import { normalizeProxySpec, parseProxySpec, type ProxyInput } from "../proxy.ts";
 import type { ProfileStore } from "../store.ts";
@@ -974,7 +975,17 @@ export class ProxyVaultStore {
               SET name = ?, "group" = ?, type = ?, host = ?, port = ?,
                   auth_encrypted = ?, has_auth = ?, endpoint_hash = ?,
                   refresh_url_encrypted = ?, has_refresh_url = ?, refresh_url_host = ?,
-                  notes = ?, updated_at = ?
+                  notes = ?, updated_at = ?,
+                  last_status = CASE WHEN ? THEN 'unchecked' ELSE last_status END,
+                  last_reason = CASE WHEN ? THEN '' ELSE last_reason END,
+                  last_latency_ms = CASE WHEN ? THEN NULL ELSE last_latency_ms END,
+                  last_exit_ip = CASE WHEN ? THEN '' ELSE last_exit_ip END,
+                  last_exit_country = CASE WHEN ? THEN '' ELSE last_exit_country END,
+                  last_exit_region = CASE WHEN ? THEN '' ELSE last_exit_region END,
+                  last_exit_city = CASE WHEN ? THEN '' ELSE last_exit_city END,
+                  last_exit_rotating = CASE WHEN ? THEN 0 ELSE last_exit_rotating END,
+                  last_exit_comparison = CASE WHEN ? THEN '' ELSE last_exit_comparison END,
+                  last_checked_at = CASE WHEN ? THEN 0 ELSE last_checked_at END
             WHERE id = ?`,
         )
         .run(
@@ -991,6 +1002,16 @@ export class ProxyVaultStore {
           refreshFields.refreshUrlHost,
           notes,
           now,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
+          credentialsChanged ? 1 : 0,
           id,
         );
     });
@@ -1581,6 +1602,7 @@ export class ProxyVaultStore {
               timezone: profile.timezoneManual ? profile.timezone : "",
             };
             delete nextProfile.proxyError;
+            syncFirefoxTimezone(nextProfile);
             this.store.upsertProfile(nextProfile);
           }
           upsertBindingStmt.run(profileId, proxy.id, now, proxy.endpointHash);
@@ -1739,6 +1761,7 @@ export class ProxyVaultStore {
               timezone: profile.timezoneManual ? profile.timezone : "",
             };
             delete nextProfile.proxyError;
+            syncFirefoxTimezone(nextProfile);
             this.store.upsertProfile(nextProfile);
           }
           upsertBindingStmt.run(profile.id, vaultRecord.id, binding.bound_at || now, vaultRecord.endpointHash);

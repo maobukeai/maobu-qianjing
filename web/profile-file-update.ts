@@ -1,4 +1,5 @@
 import { isSafeProfileId } from "../src/profile-id.ts";
+import { apiJson, withStandaloneAuthHeaders } from "./api.ts";
 
 export type ProfileFileUpdateFormat = "csv" | "txt" | "xlsx";
 export type ProfileFileUpdateReason = "file-format" | "identifier" | "proxy" | "screen" | "language" | "serial" | "validation";
@@ -56,7 +57,7 @@ export function postProfileFileUpdate(file: File): Promise<Response> {
   const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase();
   const format = extension && Object.hasOwn(MIME, extension) ? extension : "txt";
   const form = new FormData(); form.append("files", file, `profile-update.${format}`);
-  return fetch("/ui/api/profiles/update-file", { method: "POST", body: form, redirect: "error", credentials: "same-origin", cache: "no-store" });
+  return fetch("/ui/api/profiles/update-file", { method: "POST", body: form, headers: withStandaloneAuthHeaders(), redirect: "error", credentials: "same-origin", cache: "no-store" });
 }
 function reason(id: string, error: string): ProfileFileUpdateReason {
   if (id === "" && error === "update file could not be parsed") return "file-format";
@@ -68,7 +69,7 @@ function reason(id: string, error: string): ProfileFileUpdateReason {
   return "validation";
 }
 async function receiptFor(response: Response, id: number, input: ProfileFileUpdateInput, now: () => number): Promise<ProfileFileUpdateReceipt> {
-  const body: unknown = await response.json();
+  const body: unknown = await apiJson(response, "/ui/api/profiles/update-file");
   if (!object(body) || typeof body.ok !== "boolean" || !count(body.updated) || !count(body.skipped)
     || !Array.isArray(body.notFound) || !body.notFound.every(isSafeProfileId) || !Array.isArray(body.errors)
     || Object.keys(body).some(key => !["ok", "updated", "skipped", "notFound", "errors"].includes(key))) throw new Error("Unconfirmed file update");

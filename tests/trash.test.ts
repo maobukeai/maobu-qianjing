@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProfileStore } from "../src/store.ts";
+import { listProfileEvents } from "../src/profile-timeline.ts";
 import { buildNewProfile } from "../src/create.ts";
 import { handleUiRequest, type UiRuntimeOptions } from "../src/ui.ts";
 import { importBuffers, ProfileImportError } from "../src/inbox.ts";
@@ -106,6 +107,16 @@ test("imports report a recoverable Trash conflict before the atomic write", asyn
   expect(store.getProfile("p1")!.name).toBe("Retain me");
 });
 
+test("restoring a profile after merging its group does not resurrect the old group", () => {
+  const { store } = fixture();
+  store.createGroup("destination");
+  store.trashProfile("p1");
+  expect(store.renameGroup("original", "destination")).toBe(0);
+  store.restoreProfile("p1");
+  expect(store.getProfile("p1")?.group).toBe("destination");
+  expect(store.listGroups()).not.toContain("original");
+});
+
 test("trash survives reopening the database without exposing retained secrets", () => {
   const { store, path } = fixture(true);
   store.trashProfile("p1");
@@ -127,11 +138,25 @@ test("dashboard deletion preserves the browser directory; explicit purge removes
   expect(listed.profiles[0]).toMatchObject({ id: "p1", canRestore: true, canPurge: true });
   expect((await request("trash/restore", { ids: ["p1"] })).status).toBe(200);
   expect(store.getProfile("p1")).not.toBeNull();
+  expect(listProfileEvents(store, "p1").events.map(event => event.eventType)).toEqual(["profile.restored", "profile.trashed"]);
   await request("profiles/delete", { ids: ["p1"] });
   const purged = await (await request("trash/purge", { ids: ["p1"] })).json();
   expect(purged.results).toEqual([{ id: "p1", status: "purged" }]);
   expect(existsSync(data)).toBe(false);
   expect(store.listTrashed()).toEqual([]);
+});
+
+test("moving a selection to Trash protects replacement profiles and rejects malformed selections", async () => {
+  const { store, profile, launcher, request } = fixture();
+  expect((await request("profiles/delete", { ids: [["p1"]] })).status).toBe(400);
+  expect(store.isTrashed("p1")).toBe(false);
+  launcher.cacheCleanupSettled = async id => {
+    store.deleteProfile(id);
+    store.upsertProfile({ ...profile, name: "Replacement" });
+  };
+  const result = await (await request("profiles/delete", { ids: ["p1", "p1"] })).json();
+  expect(result).toMatchObject({ ok: true, deleted: 0 });
+  expect(store.getProfile("p1")?.name).toBe("Replacement");
 });
 
 test("purge requires a trashed, closed profile and retains its row when disk deletion fails", async () => {
@@ -149,25 +174,51 @@ test("purge requires a trashed, closed profile and retains its row when disk del
   expect(existsSync(data)).toBe(true);
 });
 
-test("purge rechecks that a profile is still in Trash after reading the request body", async () => {
-  const { store, data, launcher } = fixture();
+test("purge rechecks that a profile is still in Trash after cleanup settles", async () => {
+  const { store, data, launcher, request } = fixture();
   store.trashProfile("p1");
-  let body!: ReadableStreamDefaultController<Uint8Array>;
-  let listed!: () => void;
-  const listing = new Promise<void>((resolve) => { listed = resolve; });
-  const listTrashed = store.listTrashed.bind(store);
-  store.listTrashed = () => { const rows = listTrashed(); listed(); return rows; };
-  const pending = handleUiRequest(new Request("http://localhost/ui/api/trash/purge", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: new ReadableStream<Uint8Array>({ start(controller) { body = controller; } }),
-  }), launcher, store);
-  await listing;
-  store.restoreProfile("p1");
-  body.enqueue(new TextEncoder().encode('{"ids":["p1"]}')); body.close();
-  const result = await (await pending)!.json();
+  launcher.cacheCleanupSettled = async () => { store.restoreProfile("p1"); };
+  const result = await (await request("trash/purge", { ids: ["p1"] })).json();
   expect(result.results).toEqual([{ id: "p1", status: "failed", code: "not_in_trash" }]);
   expect(store.getProfile("p1")).not.toBeNull();
   expect(existsSync(data)).toBe(true);
+});
+
+test("a cancelled purge leaves pending profile data intact after cleanup settles", async () => {
+  const { store, data, launcher } = fixture();
+  store.trashProfile("p1");
+  const controller = new AbortController();
+  const request = new Request("http://localhost/ui/api/trash/purge", {
+    method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: ["p1"] }),
+  });
+  launcher.cacheCleanupSettled = async () => { controller.abort(); };
+  expect((await handleUiRequest(request, launcher, store))!.status).toBe(409);
+  expect(store.isTrashed("p1")).toBe(true);
+  expect(existsSync(data)).toBe(true);
+});
+
+test("purge preserves a replacement trash entry with the same profile ID", async () => {
+  const { store, profile, data, launcher, request } = fixture();
+  store.trashProfile("p1");
+  launcher.cacheCleanupSettled = async id => {
+    store.deleteProfile(id);
+    store.upsertProfile({ ...profile, name: "Replacement" });
+    store.trashProfile(id);
+  };
+  const result = await (await request("trash/purge", { ids: ["p1"] })).json();
+  expect(result.results).toEqual([{ id: "p1", status: "failed", code: "not_in_trash" }]);
+  expect(store.listTrashed()[0]?.name).toBe("Replacement");
+  expect(existsSync(data)).toBe(true);
+});
+
+test("cleanup failure on one item preserves the results for the rest of the batch", async () => {
+  const { store, profile, launcher, request } = fixture();
+  store.upsertProfile({ ...profile, id: "p2" });
+  store.trashProfile("p1");
+  store.trashProfile("p2");
+  launcher.cacheCleanupSettled = async id => { if (id === "p1") throw new Error("cleanup failed"); };
+  const result = await (await request("trash/restore", { ids: ["p1", "p2", "p1"] })).json();
+  expect(result.results).toEqual([{ id: "p1", status: "failed", code: "operation_failed" }, { id: "p2", status: "restored" }]);
 });
 
 test("900 Local profiles move to Trash and restore in one request each", async () => {

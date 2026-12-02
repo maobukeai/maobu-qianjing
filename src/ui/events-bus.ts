@@ -297,6 +297,17 @@ export class UiEventBus {
     this.emitRosterChanged(event.reason, event.profileIds);
   }
 
+  disconnectAll(): void {
+    this.stopOrphanReconciler();
+    const active = [...this.subscribers];
+    this.subscribers.clear();
+    for (const subscriber of active) {
+      try {
+        subscriber.close();
+      } catch {}
+    }
+  }
+
   closeAll(): void {
     if (this.closed) return;
     this.closed = true;

@@ -188,41 +188,52 @@ function resolvedSettings(value: unknown): ResolvedAppSettings {
   const result = read<AppSettings & { network?: ExtendedNetworkSettings }>(value, settings);
   return { ...result, network: { checkLocalProxyBeforeLaunch: false, chromiumPreloading: "browser-default", chromiumMemorySaver: false, ...result.network }, signedUpdates: result.signedUpdates ?? { checkOnStartup: false } };
 }
-let inFlightSettings: { origin: string; promise: Promise<ResolvedAppSettings> } | null = null;
+let inFlightSettings: { origin: string; promise: Promise<ResolvedAppSettings>; shareable: boolean } | null = null;
 let recentSettings: { origin: string; at: number; value: ResolvedAppSettings } | null = null;
+let settingsRevision = 0;
 function settingsOrigin(): string { return typeof window === "undefined" ? "local" : window.location?.origin ?? "local"; }
-export function resetSharedSettingsCache(): void { inFlightSettings = null; recentSettings = null; }
+export function resetSharedSettingsCache(): void { inFlightSettings = null; recentSettings = null; settingsRevision++; }
 export async function fetchSettings(signal?: AbortSignal): Promise<ResolvedAppSettings> {
   const origin = settingsOrigin();
-  const pending = request<any>("", "GET", undefined, signal).then(body => {
-    const resolved = resolvedSettings(body.settings);
-    recentSettings = { origin, at: Date.now(), value: resolved };
-    return resolved;
-  });
-  const entry = { origin, promise: pending };
+  const revision = settingsRevision;
+  const pending = request<{ settings: unknown }>("", "GET", undefined, signal).then(body => resolvedSettings(body.settings));
+  const entry = { origin, promise: pending, shareable: !signal };
   inFlightSettings = entry;
-  pending.catch(() => {
-    if (recentSettings?.origin === origin) recentSettings = null;
-  }).finally(() => {
+  try {
+    const resolved = await pending;
+    if (revision !== settingsRevision && settingsOrigin() === origin) return fetchSettingsShared(signal);
+    if (inFlightSettings === entry) recentSettings = { origin, at: Date.now(), value: resolved };
+    return resolved;
+  } catch (error) {
+    if (inFlightSettings === entry) recentSettings = null;
+    throw error;
+  } finally {
     if (inFlightSettings === entry) inFlightSettings = null;
-  });
-  return pending;
+  }
 }
 /** Reuse a sibling card's in-flight or just-resolved `GET /ui/api/settings` read without issuing an extra request. */
 export async function fetchSettingsShared(signal?: AbortSignal): Promise<ResolvedAppSettings> {
   const origin = settingsOrigin();
-  if (inFlightSettings && inFlightSettings.origin === origin) {
-    return inFlightSettings.promise;
-  }
-  if (recentSettings && recentSettings.origin === origin && Date.now() - recentSettings.at < 1500) {
+  signal?.throwIfAborted();
+  const shared = inFlightSettings?.origin === origin && inFlightSettings.shareable ? inFlightSettings.promise : null;
+  if (!shared && recentSettings?.origin === origin && Date.now() - recentSettings.at < 1500) {
     return recentSettings.value;
   }
-  return fetchSettings(signal);
+  // A card may leave independently while other cards are still awaiting the same GET.
+  const revision = settingsRevision;
+  const pending = shared ?? fetchSettings();
+  const value = signal ? await new Promise<ResolvedAppSettings>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  }) : await pending;
+  if (revision !== settingsRevision && settingsOrigin() === origin) return fetchSettingsShared(signal);
+  return value;
 }
 export async function patchSettings(value: unknown): Promise<ResolvedAppSettings> {
-  const origin = settingsOrigin();
   const resolved = resolvedSettings((await request<any>("", "PATCH", value)).settings);
-  recentSettings = { origin, at: Date.now(), value: resolved };
+  // Two different cards can save concurrently. Read authoritative state on the next mount.
+  resetSharedSettingsCache();
   return resolved;
 }
 export async function fetchLastUpdate(): Promise<UpdateResult | null> { return read((await request<any>("/updates")).update, value => value === null || update(value)); }

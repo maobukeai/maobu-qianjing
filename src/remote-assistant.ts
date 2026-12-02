@@ -2,6 +2,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP, type Socket } from "node:net";
 import { checkServerIdentity, connect as tlsConnect, type TLSSocket } from "node:tls";
+import { gunzipSync, inflateSync } from "node:zlib";
 import { EgressResponseError, openTcp, readHttp } from "./egress-transport.ts";
 import { canonicalIp } from "./ip.ts";
 
@@ -209,7 +210,7 @@ function validatedConnection(connection: RemoteAssistantConnection, allowedLoopb
 function credentials(connection: RemoteAssistantConnection): Record<string, string> {
   switch (connection.provider) {
     case "openai-compatible": return connection.apiKey ? { Authorization: `Bearer ${connection.apiKey}` } : {};
-    case "anthropic": return { "x-api-key": connection.apiKey, "anthropic-version": "2026-10-21" };
+    case "anthropic": return { "x-api-key": connection.apiKey, "anthropic-version": "2023-06-01" };
     case "gemini": return { "x-goog-api-key": connection.apiKey };
   }
 }
@@ -244,7 +245,7 @@ function textParts(value: unknown, accept: (part: Record<string, unknown>) => bo
 }
 
 function answer(payload: unknown, connection: RemoteAssistantConnection): RemoteChatResult {
-  if (!record(payload) || Object.hasOwn(payload, "error")) return fail("invalid-response");
+  if (!record(payload) || payload.error != null) return fail("invalid-response");
   let content: string, prompt: unknown, completion: unknown;
   if (connection.provider === "anthropic") {
     const usage = record(payload.usage) ? payload.usage : {};
@@ -283,7 +284,7 @@ export class RemoteAssistantService {
   constructor(options: RemoteAssistantServiceOptions = {}) {
     const resolveAddresses = options.resolveAddresses ?? defaultResolve;
     this.transport = options.transport ?? ((request, signal) => directRequest(request, signal, resolveAddresses));
-    this.modelsTimeoutMs = options.modelsTimeoutMs ?? 10_000;
+    this.modelsTimeoutMs = options.modelsTimeoutMs ?? 15_000;
     this.chatTimeoutMs = options.chatTimeoutMs ?? 120_000;
     this.allowedLoopbackPorts = options.allowedLoopbackPorts ? [...options.allowedLoopbackPorts] : undefined;
     if (![this.modelsTimeoutMs, this.chatTimeoutMs].every(timeout => Number.isInteger(timeout) && timeout >= 1 && timeout <= 120_000)) fail("invalid-request");
@@ -298,15 +299,21 @@ export class RemoteAssistantService {
     const reply = await awaitAbort(this.transport({ url: new URL(connection.endpoint + path), method: list ? "GET" : "POST", headers: credentials(connection), body: bytes, responseBytes }, signal), signal);
     signal.throwIfAborted();
     if (!reply.ok) return statusError(reply.status, list);
-    const encoding = reply.headers.get("content-encoding");
-    if (encoding && encoding.toLowerCase() !== "identity") return fail("invalid-response");
+    const encoding = (reply.headers.get("content-encoding") ?? "").trim().toLowerCase();
+    if (encoding && !["identity", "gzip", "x-gzip", "deflate"].includes(encoding)) return fail("invalid-response");
     let payload: unknown;
     try {
-      const data = await awaitAbort(reply.arrayBuffer(), signal);
+      const raw = Buffer.from(await awaitAbort(reply.arrayBuffer(), signal));
+      if (raw.byteLength > responseBytes) return fail("invalid-response");
+      const data = encoding === "gzip" || encoding === "x-gzip"
+        ? gunzipSync(raw, { maxOutputLength: responseBytes })
+        : encoding === "deflate"
+          ? inflateSync(raw, { maxOutputLength: responseBytes })
+          : raw;
       if (data.byteLength > responseBytes) return fail("invalid-response");
       payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
     } catch { return fail("invalid-response"); }
-    if (!record(payload) || Object.hasOwn(payload, "error")) return fail("invalid-response");
+    if (!record(payload) || payload.error != null) return fail("invalid-response");
     return payload;
   }
 

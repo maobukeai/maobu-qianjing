@@ -133,7 +133,7 @@ async function proxyAttempt(
   let relay: ProxyRelay | undefined;
   try {
     relay = await options.relayFactory({
-      type: proxy.type === "socks5" ? "socks5" : "http",
+      type: proxy.type === "socks5" ? "socks5" : proxy.type === "https" ? "https" : "http",
       host: proxy.host,
       port: Number(proxy.port),
       user: proxy.user,
@@ -174,8 +174,8 @@ export async function checkProxy(
 ): Promise<ProxyCheckResult> {
   const proxy = normalizeProxySpec(input);
   if (!proxy) throw new Error("proxy is required");
-  if (proxy.type !== "http" && proxy.type !== "socks5") {
-    throw new Error("unsupported proxy type (use http or socks5)");
+  if (proxy.type !== "http" && proxy.type !== "https" && proxy.type !== "socks5") {
+    throw new Error("unsupported proxy type (use http, https, or socks5)");
   }
 
   const fetchFn = options.fetchFn;

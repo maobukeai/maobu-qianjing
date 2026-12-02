@@ -70,6 +70,7 @@ async function run(scenario: string) {
   try {
     if (scenario === "network-memory") {
       await render("network"); const original = field("Custom ports (optional)"); await type("Custom ports (optional)", "12345");
+      assert.equal(settingsReads(), 1, "All five network settings cards share one settings read");
       await click("Discover local proxies"); await dom.flush();
       const listener = current("network").querySelector(".local-proxy-result"); assert.ok(listener);
       const verify = current("network").querySelector<HTMLButtonElement>('button[aria-label="Verify SOCKS5 exit for 127.0.0.1:12345"]'); assert.ok(verify);

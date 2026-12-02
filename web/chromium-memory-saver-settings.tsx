@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "./i18n.tsx";
-import { fetchSettings, patchSettings } from "./settings-api.ts";
+import { fetchSettingsShared, patchSettings } from "./settings-api.ts";
 import { useDesktopCloseDraft } from "./desktop-close.tsx";
 
 /** Saving changes workspace intent only; running browsers keep their process layout. */
@@ -19,7 +19,7 @@ export function ChromiumMemorySaverSettings() {
     const controller = new AbortController(); loading.current = controller;
     setBusy(true); setError(""); setNotice("");
     try {
-      const result = await fetchSettings(controller.signal);
+      const result = await fetchSettingsShared(controller.signal);
       if (state.active && generation === state.generation) { const on = result.network.chromiumMemorySaver === true; setSaved(on); setValue(on); }
     } catch {
       if (state.active && generation === state.generation) setError("Memory saver settings could not be loaded. Try again.");

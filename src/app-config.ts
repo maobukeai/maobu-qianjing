@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { mkdirSync } from "node:fs";
+import { plainDirectory, writeWorkspaceJson } from "./workspaces.ts";
 
 export interface AppConfig {
   version: 1;
@@ -44,10 +44,8 @@ export class AppConfigStore {
 
   write(config: AppConfig): AppConfig {
     const normalized = parseAppConfig(config);
-    mkdirSync(dirname(this.path), { recursive: true });
-    const temporary = `${this.path}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(normalized, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    renameSync(temporary, this.path);
+    plainDirectory(dirname(this.path), true);
+    writeWorkspaceJson(this.path, normalized);
     return normalized;
   }
 

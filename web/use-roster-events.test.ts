@@ -279,8 +279,11 @@ describe("SSE parser, transport, and useRosterEvents hook", () => {
 
   test("useRosterEvents stays purely on polling when sseEnabled is false (zero /ui/api/events calls)", async () => {
     const urls: string[] = [];
+    let acknowledgeSecondPoll!: () => void;
+    const secondPoll = new Promise<void>(resolve => { acknowledgeSecondPoll = resolve; });
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       urls.push(String(input));
+      if (urls.filter(path => path === "/ui/api/profiles").length >= 2) acknowledgeSecondPoll();
       return Response.json({ profiles: [makeProfile("p1")], groups: [] });
     }) as unknown as typeof fetch;
 
@@ -300,9 +303,7 @@ describe("SSE parser, transport, and useRosterEvents hook", () => {
     const mounted = mountHarness(React.createElement(Harness));
     cleanup = mounted.restore;
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 110));
-    });
+    await act(async () => { await secondPoll; });
 
     expect(latest!.transport).toBe("polling");
     expect(urls.some((u) => u.includes("/ui/api/events"))).toBe(false);
@@ -404,6 +405,9 @@ describe("SSE parser, transport, and useRosterEvents hook", () => {
 
     // downloads.updated and script.run dispatch cleanly without polling
     await act(async () => {
+      activeStreams[0]!.pushFrame(
+        'event: downloads.updated\ndata: {"downloads":[{"runtime":"firefox","receivedBytes":1100,"totalBytes":1000}]}\n\n',
+      );
       activeStreams[0]!.pushFrame(
         'id: 13\nevent: downloads.updated\ndata: {"downloads":[{"runtime":"firefox","receivedBytes":100,"totalBytes":1000}]}\n\n',
       );

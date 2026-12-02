@@ -63,7 +63,7 @@ import { ProfileTagsDialog, type ProfileTagsTarget } from "./profile-tags.tsx";
 import { TagFilterBar, type TagFilterMode } from "./tag-filter-bar.tsx";
 import { ProxiesPage, type ProxyPageTask } from "./proxies.tsx";
 import { ProfileResourceChip, ResourceDashboardDrawer, ResourceTopCapsule } from "./resource-dashboard.tsx";
-import { formatMemoryBytes, hibernateProfile as hibernateProfileApi, trimProfileMemory as trimProfileMemoryApi, useResourceMonitor, watermarkConcurrency } from "./resource-monitor-api.ts";
+import { formatMemoryBytes, hibernateOutcomeLabel, hibernateProfile as hibernateProfileApi, trimProfileMemory as trimProfileMemoryApi, useResourceMonitor, watermarkConcurrency } from "./resource-monitor-api.ts";
 import { pauseWindowSync, stopWindowSync, useWindowSyncState } from "./window-control-api.ts";
 import { SyncEmergencyBar, WindowSyncPanel } from "./window-sync-panel.tsx";
 import type { ProxyAssignmentSnapshot } from "./proxy-assignment-task.ts";
@@ -155,7 +155,7 @@ function App() {
   useGlobalSelectMenus();
   useEffect(() => { if (typeof document !== "undefined") document.documentElement.lang = language; }, [language]);
   const { requestConfirm, confirmDialogNode, isConfirmOpen } = useConfirmDialog(), windowChrome = useWindowChrome();
-  const { currentName: savedWorkspaceName, catalog, error: workspaceCatalogError, refresh: refreshWorkspaceCatalog } = useWorkspaceCatalog();
+  const { currentName: savedWorkspaceName, catalog, error: workspaceCatalogError, refresh: refreshWorkspaceCatalog, ensureCatalog: ensureWorkspaceCatalog } = useWorkspaceCatalog();
   const { coordinator: workspaceCoordinator, snapshot: workspaceOperationState } = useWorkspaceOperations();
   const signedUpdateStartup = useSignedUpdateStartup(catalog?.currentId), currentName = savedWorkspaceName || t("Local workspace");
   useEffect(() => { document.title = `${currentName} · 猫步·千境`; }, [currentName]);
@@ -521,7 +521,7 @@ function App() {
   });
   editSessionOpenRef.current = editModal.isEditSessionOpen; cancelReuseReadRef.current = createModal.cancelReuseRead;
   const importModal = useProfileImportModal({
-    workspaceId: catalog?.currentId, workspaceCoordinator, bulkOwnerActiveRef: bulkOwnerActive,
+    workspaceId: catalog?.currentId, ensureWorkspaceId: async () => (await ensureWorkspaceCatalog())?.currentId ?? null, workspaceCoordinator, bulkOwnerActiveRef: bulkOwnerActive,
     onLoadRoster: load, onRefreshImportedProfiles: refreshImportedProfiles, onActionError: setActionErr, onFlash: flash, onOpenProfilesView: () => setView("profiles"), t,
   });
   const [externalUrlQueue, setExternalUrlQueue] = useState<Array<{ url: string; hostname: string }>>([]);
@@ -696,13 +696,14 @@ function App() {
       setAuthTokenErr(null);
       setAppModeFailed(false);
       setAppMode({ ...config, mode: "local", localAnalytics: false });
+      return true;
     } catch (error) {
       if (appModeRead.current !== request) return;
       const needsToken = isUnauthorizedError(error);
       setAppModeFailed(!needsToken);
+      if (checkingToken) setAuthTokenErr(needsToken ? "Session token could not be verified." : "The local service could not be reached.");
       if (needsToken) {
         setAuthRequired(true);
-        if (checkingToken) setAuthTokenErr("Session token could not be verified.");
       }
     } finally {
       if (appModeRead.current === request) {
@@ -721,6 +722,12 @@ function App() {
   }, [loadAppMode]);
   useEffect(() => subscribeUnauthorized(() => { setAuthRequired(true); }), []);
   useEffect(() => subscribeAppLocked(() => { appLock.notifyLocked(); }), [appLock.notifyLocked]);
+  useEffect(() => {
+    if (!appUnlocked || authRequired) return;
+    const controller = new AbortController();
+    void refreshWorkspaceCatalog(controller.signal);
+    return () => controller.abort();
+  }, [appUnlocked, authRequired, refreshWorkspaceCatalog]);
   useEffect(() => { const invoke = desktopInvoke(); if (!appMode || !invoke) return; void invoke("agent_runtime_ready", { readiness: "local" }).catch(() => undefined); }, [appMode]);
   useEffect(() => {
     if (!appUnlocked) return; load();
@@ -863,10 +870,18 @@ function App() {
     if (!confirmed || deleteInFlight.current) return;
     deleteInFlight.current = true; setDeleting(true); setActionErr(null);
     try {
-      const r = await deleteProfiles(ids); if (r.ok === false) { setActionErr(r.error || t("Delete failed")); return; }
-      const problems = [r.locked?.length && t("{count} in use, not deleted", { count: r.locked.length }), r.failed?.length && t("{count} failed", { count: r.failed.length })].filter(Boolean);
-      if (problems.length) setActionErr(t("{problems}. These profiles remain selected.", { problems: problems.join("; ") }));
-      setSelected(new Set([...(r.locked ?? []), ...(r.failed ?? [])])); flash(t("{count} profiles moved to Trash", { count: r.deleted.toLocaleString() })); await load();
+      const r = await deleteProfiles(ids); if (r.ok === false) { if (r.locked?.length) setSelected(new Set(r.locked)); setActionErr(r.error || t("Delete failed")); return; }
+      const retained = new Set([...r.locked, ...r.failed]);
+      const missing = ids.length - r.deleted - retained.size;
+      const problems = [r.locked.length && t("{count} in use, not deleted", { count: r.locked.length }), r.failed.length && t("{count} failed", { count: r.failed.length })].filter(Boolean);
+      const notices = [];
+      if (problems.length) notices.push(t("{problems}. These profiles remain selected.", { problems: problems.join("; ") }));
+      if (missing) notices.push(t("{count} selected environments are no longer available.", { count: missing }));
+      if (notices.length) setActionErr(notices.join(" "));
+      const removed = new Set(ids.filter(id => !retained.has(id)));
+      setSelected(current => new Set([...current].filter(id => !removed.has(id))));
+      if (r.deleted > 0) flash(t("{count} profiles moved to Trash", { count: r.deleted.toLocaleString() }));
+      await load();
     } catch (e) { setActionErr(String(e)); } finally { deleteInFlight.current = false; setDeleting(false); }
   };
   const deleteSingleProfile = async (profile: UiProfile) => {
@@ -898,7 +913,8 @@ function App() {
         return next;
       });
       setDetailsTarget((current) => (current?.id === profile.id ? null : current));
-      flash(t("Moved “{name}” to Trash", { name: profile.name }));
+      if (r.deleted === 1) flash(t("Moved “{name}” to Trash", { name: profile.name }));
+      else setActionErr(t("This environment is no longer in the current list."));
       await load();
     } catch (e) {
       setActionErr(e instanceof Error ? e.message : String(e));
@@ -1023,7 +1039,7 @@ function App() {
     setActionErr(null);
     try {
       const r = await assignExtensionBulk(ids, bulkExt, op);
-      if (r.ok === false) { setActionErr(r.error || t("Extension assignment failed")); return; }
+      if (r.ok !== true) { setActionErr(r.error || t("Extension assignment failed")); return; }
       await load(); const name = extensions.find((x) => x.id === bulkExt)?.name ?? t("extension");
       flash(t(op === "add" ? "Added “{name}” to {count} profile(s)" : "Removed “{name}” from {count} profile(s)", { name, count: r.updated }));
     } catch (e) { setActionErr(String(e)); }
@@ -1166,7 +1182,7 @@ function App() {
     if (name === "all") { setGroupManagerError("This name is reserved."); return; }
     void runGroupEdit(async () => {
       const result = await createGroup(name, newFolderParent);
-      if (result.ok === false) throw new Error(result.error || "Could not create the group.");
+      if (result.ok !== true) throw new Error(result.error || "Could not create the group.");
       await load(); selectFolder(result.folder?.name ?? name);
       setCollapsedFolders((current) => new Set([...current].filter((folder) => folder !== newFolderParent)));
       setSidebarGroupName(""); setAddingGroup(false);
@@ -1198,7 +1214,7 @@ function App() {
     setFolderMoveBusy(true); setFolderMoveErr(null);
     try {
       const result = await moveGroup(source.name, folderParent);
-      if (result.ok === false) throw new Error(result.error || "Move failed");
+      if (result.ok !== true) throw new Error(result.error || "Move failed");
       remapSelectedFolder(source.name, result.folder.name); setMovingFolder(null); await load();
       focusGroupAction(result.folder.name);
     } catch (error) { setFolderMoveErr(error instanceof Error ? error.message : String(error)); }
@@ -1209,7 +1225,7 @@ function App() {
     if (!from || !to || to === folderLabel(from)) return;
     void runGroupEdit(async () => {
       const result = await renameGroup(from, to);
-      if (result.ok === false) throw new Error(result.error || "Could not rename the group.");
+      if (result.ok !== true) throw new Error(result.error || "Could not rename the group.");
       const destination = result.folder?.name ?? to;
       remapSelectedFolder(from, destination); setRenaming(null); await load();
       focusGroupAction(destination);
@@ -1221,7 +1237,7 @@ function App() {
     if (!confirmed) return;
     void runGroupEdit(async () => {
       const result = await deleteGroup(g);
-      if (result.ok === false) throw new Error(result.error || t("Delete failed"));
+      if (result.ok !== true) throw new Error(result.error || t("Delete failed"));
       if (group === g) setGroup("all");
       await load(); focusGroupAction();
     });
@@ -1261,16 +1277,20 @@ function App() {
 
   const submitStandaloneAuthToken = (event: React.FormEvent) => {
     event.preventDefault();
+    if (appModeRead.current) return;
     if (!setStandaloneSessionToken(authTokenInput)) { setAuthTokenErr(t("Paste the session token or tokenized dashboard URL printed by the CLI.")); return; }
-    setAuthTokenInput(""); setAuthTokenErr(null); setAuthRequired(false);
-    if (!appMode) {
-      startupOwnsFocus.current = event.currentTarget.contains(document.activeElement);
-      void loadAppMode(true);
-    } else void retryConnection();
+    setAuthTokenInput(""); setAuthTokenErr(null);
+    if (!appMode) startupOwnsFocus.current = event.currentTarget.contains(document.activeElement);
+    void loadAppMode(true).then(verified => {
+      if (verified && appMode) {
+        if (appMode.appLockAvailable && !appUnlocked) void appLock.refresh();
+        else void retryConnection();
+      }
+    });
   };
 
   const startupBrand = <><MaobuMark />猫步·千境</>;
-  if (!appMode) {
+  if (!appMode || (authRequired && !appUnlocked)) {
     const phase = appModeBusy ? "loading" : appModeFailed ? "failed" : authRequired ? "session" : "loading";
     const title = t(phase === "failed" ? "Could not load the dashboard." : phase === "session" ? "Session token required" : "Loading your configuration…");
     return (
@@ -1422,14 +1442,15 @@ function App() {
     trimMemory: async (id) => {
       try {
         const res = await trimProfileMemoryApi(id);
-        flash(t("Trimmed memory (freed {freed}).", { freed: formatMemoryBytes(res.totalFreedBytes) }));
+        flash(res.skipped ? t("This environment is already stopped.") : t("Trimmed memory (freed {freed}).", { freed: formatMemoryBytes(res.totalFreedBytes) }), res.skipped ? "info" : "success");
         await resourceMonitor.refreshNow();
       } catch (error) { setActionErr(error instanceof Error ? error.message : String(error)); }
     },
     hibernateProfile: async (id) => {
       try {
-        await hibernateProfileApi(id);
-        flash(t("Saved session and hibernated environment."));
+        const { outcome } = await hibernateProfileApi(id);
+        flash(t(hibernateOutcomeLabel[outcome], { profile: profilesById.get(id)?.name || id }),
+          outcome === "unsaved" ? "warn" : outcome === "skipped" ? "info" : "success");
         await Promise.all([load(), resourceMonitor.refreshNow()]);
       } catch (error) { setActionErr(error instanceof Error ? error.message : String(error)); }
     },
@@ -1778,12 +1799,18 @@ function App() {
             <ErrorBoundary scope={t(PAGE_TITLES[view])} resetKeys={[view, currentWorkspaceId]}>
               <WorkspaceActivity hidden={view === "workspaces"} onOpen={() => openWorkspaceManagement({ mode: "backups" })} />
               {signedUpdateStartup.noticeVersion && <div className="update-banner signed-update-notice"><Icon name="refresh" className="sm" /><span role="status">{t("Signed desktop update {version} is available.", { version: signedUpdateStartup.noticeVersion })}</span><button className="btn xs" type="button" onClick={viewSignedUpdate}>{t("View update")}</button><button className="update-result-dismiss" type="button" aria-label={t("Dismiss")} onClick={signedUpdateStartup.dismissNotice}><Icon name="close" className="sm" /></button></div>}
-              {(actionErr ?? (!connectionAlertDismissed ? bannerConnectionError : null)) && (
+              {(authRequired || actionErr || (!connectionAlertDismissed && bannerConnectionError)) && (
                 <div className="error" role="alert">
-                  <Icon name="alert" /><span>{t(actionErr ?? bannerConnectionError ?? "")}</span>
-                  {authRequired && <form className="auth-token-form inline" onSubmit={submitStandaloneAuthToken}><label className="sr-only" htmlFor="standalone-banner-auth-token">{t("Session token")}</label><input id="standalone-banner-auth-token" className="input" type="password" autoComplete="off" value={authTokenInput} onChange={(event) => setAuthTokenInput(event.target.value)} placeholder={t("Paste token or /?token=… URL")} /><button type="submit" className="btn xs primary">{t("Unlock dashboard")}</button>{authTokenErr && <span className="field-error">{authTokenErr}</span>}</form>}
-                  {!actionErr && bannerConnectionError && <button type="button" className="btn xs ghost" disabled={refreshing} onClick={() => void retryConnection()}>{t("Retry")}</button>}
-                  <button className="dismiss" aria-label={t("Dismiss error")} onClick={() => { if (actionErr) setActionErr(null); else dismissConnectionAlert(); }}><Icon name="close" className="sm" /></button>
+                  <Icon name="alert" /><span>{t(authRequired ? "Session token required" : actionErr ?? bannerConnectionError ?? "")}</span>
+                  {authRequired && <form className="auth-token-form inline" onSubmit={submitStandaloneAuthToken}>
+                    <label className="sr-only" htmlFor="standalone-banner-auth-token">{t("Session token")}</label>
+                    <input id="standalone-banner-auth-token" className="input" type="password" autoComplete="off" value={authTokenInput}
+                      onChange={(event) => { setAuthTokenInput(event.target.value); setAuthTokenErr(null); }} placeholder={t("Paste token or /?token=… URL")} />
+                    <button type="submit" className="btn xs primary" disabled={appModeBusy}>{t("Unlock dashboard")}</button>
+                    {authTokenErr && <span className="field-error">{t(authTokenErr)}</span>}
+                  </form>}
+                  {!authRequired && !actionErr && bannerConnectionError && <button type="button" className="btn xs ghost" disabled={refreshing} onClick={() => void retryConnection()}>{t("Retry")}</button>}
+                  {!authRequired && <button className="dismiss" aria-label={t("Dismiss error")} onClick={() => { if (actionErr) setActionErr(null); else dismissConnectionAlert(); }}><Icon name="close" className="sm" /></button>}
                 </div>
               )}
               <ToastStack toasts={toasts} onDismiss={dismissToast} />
@@ -2023,4 +2050,4 @@ function DesktopCloseShell() {
 const rootElement = document.getElementById("root")!;
 installExternalLinkHandler(rootElement);
 const root = createRoot(rootElement);
-root.render(<I18nProvider><ErrorBoundary scope="Application"><WorkspaceProvider><DesktopCloseShell /></WorkspaceProvider></ErrorBoundary></I18nProvider>);
+root.render(<I18nProvider><ErrorBoundary scope="Application"><WorkspaceProvider autoRefresh={false}><DesktopCloseShell /></WorkspaceProvider></ErrorBoundary></I18nProvider>);

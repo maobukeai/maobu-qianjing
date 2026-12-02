@@ -424,12 +424,28 @@ export class ProfileStore {
     return this.db.query<any, []>(`SELECT * FROM profiles WHERE trashed_at = 0 ORDER BY id`).all().map((row) => rowToProfile(row, this.protector));
   }
 
+  /** IDs only, including Trash, for maintenance checks that don't need decrypted profile data. */
+  listAllProfileIds(): string[] {
+    return this.db.query<{ id: string }, []>("SELECT id FROM profiles").all().map(row => row.id);
+  }
+
   count(): number {
     return this.db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM profiles WHERE trashed_at = 0`).get()!.n;
   }
 
+  countTrashed(): number {
+    return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM profiles WHERE trashed_at > 0").get()!.n;
+  }
+
   isTrashed(id: string): boolean {
     return !!this.db.query(`SELECT 1 FROM profiles WHERE id = ? AND trashed_at > 0`).get(id);
+  }
+
+  /** Identify the retained entry while an asynchronous Trash request waits for cleanup. */
+  getTrashEntryRevision(id: string): string | null {
+    return this.db.query<{ revision: string }, [string]>(
+      "SELECT incarnation || '/' || trashed_at AS revision FROM profiles WHERE id = ? AND trashed_at > 0",
+    ).get(id)?.revision ?? null;
   }
 
   listTrashed(): Array<{ id: string; name: string; group: string; trashedAt: number }> {
@@ -800,6 +816,8 @@ export class ProfileStore {
       }
       const res = this.db.query(`UPDATE profiles SET "group" = ? WHERE "group" = ? AND trashed_at = 0`)
         .run(destination, source);
+      // Keep a restored entry in the merged group, just as a subtree rename does.
+      this.db.query(`UPDATE profiles SET "group" = ? WHERE "group" = ? AND trashed_at > 0`).run(destination, source);
       this.db.query(`DELETE FROM groups WHERE name = ?`).run(source);
       this.notifyMutation({ kind: "roster", reason: "renameGroup" });
       return Number(res.changes);

@@ -19,7 +19,10 @@ function siteHosts(platform: string | undefined): string[] {
     if (!["http:", "https:"].includes(site.protocol)) return [];
     const host = site.hostname.replace(/^www\./, "").replace(/\.$/, "");
     if (!host.includes(".")) return [];
-    return ["x.com", "twitter.com"].includes(host) ? ["x.com", "twitter.com"] : [host];
+    if (host === "x.com" || host === "twitter.com") return ["x.com", "twitter.com"];
+    if (host === "mail.google.com" || host === "youtube.com") return [host, "accounts.google.com"];
+    if (host === "google.com") return ["google.com", "accounts.google.com"];
+    return [host];
   } catch {
     return [];
   }
@@ -103,8 +106,23 @@ async function openCdp(ws: string) {
     pending.clear();
   };
   await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = () => reject(new Error("CDP unavailable"));
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { socket.close(); } catch {}
+      reject(new Error("CDP connect timed out"));
+    }, 10_000);
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+    socket.onopen = () => finish();
+    socket.onerror = () => finish(new Error("CDP unavailable"));
+    socket.addEventListener("close", () => finish(new Error("CDP closed")), { once: true });
   });
   const send = (method: string, params: object = {}, sessionId?: string) => new Promise<any>((resolve, reject) => {
     if (socket.readyState !== WebSocket.OPEN) return reject(new Error("CDP closed"));

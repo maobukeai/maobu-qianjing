@@ -26,5 +26,15 @@
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
   },
-  "exclude": ["node_modules", "src-tauri/target", "src-tauri/resources", "src-tauri/generated", "dist", "backups"]
+  "include": [
+    "*.mjs",
+    "agent",
+    "contracts",
+    "scripts",
+    "src",
+    "src-tauri/src",
+    "test-fixtures",
+    "tests",
+    "web"
+  ]
 }

@@ -1,6 +1,6 @@
 {
   "catalogSchemaVersion": 1,
-  "aliasModeVersion": "3.1.0",
+  "aliasModeVersion": "3.1.1",
   "status": "source",
   "sourceRef": "source",
   "playwrightMcpVersion": "0.0.56",
@@ -473,8 +473,8 @@
       "description": "Get the selected browser state, or the state of one profile.",
       "annotations": {
         "title": "Get 猫步·千境 browser status",
-        "readOnlyHint": false,
-        "destructiveHint": true,
+        "readOnlyHint": true,
+        "destructiveHint": false,
         "openWorldHint": false
       },
       "inputSchema": {

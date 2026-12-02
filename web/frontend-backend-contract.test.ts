@@ -20,6 +20,9 @@ import {
 import { fetchSettings, resetSharedSettingsCache } from "./settings-api.ts";
 import { clearWorkspaceCapability, fetchWorkspaces } from "./workspaces-api.ts";
 import { postTrashTask } from "./trash-task.ts";
+import { postCookieImport } from "./cookie-import-task.ts";
+import { postProfileFileUpdate } from "./profile-file-update.ts";
+import { createProfileMoveController } from "./profile-move-controller.ts";
 import { appVersion } from "../src/ui/shared.ts";
 import { ALIASMODE_VERSION } from "../src/version.ts";
 import { handleUiRequest } from "../src/ui.ts";
@@ -104,6 +107,22 @@ describe("Frontend-backend compatibility contracts", () => {
       unsubLock();
       unsubAuth();
     }
+  });
+
+  test("profile task transports authenticate manual-token sessions without a session cookie", async () => {
+    setStandaloneSessionToken("local-test-session");
+    const paths: string[] = [];
+    globalThis.fetch = (async (input, init) => {
+      paths.push(String(input));
+      expect(new Headers(init?.headers).get("X-Maobu-Session")).toBe("local-test-session");
+      expect(init?.redirect).toBe("error");
+      return Response.json({ ok: true, group: "Inbox", moved: 1 });
+    }) as typeof fetch;
+    await postProfileFileUpdate(new File(["id,name"], "update.csv"));
+    await postCookieImport(["p1"], { text: "[]" });
+    const move = createProfileMoveController({ readRoster: async () => ({ profiles: [{ id: "p1", group: "Inbox" }] }) });
+    expect((await move.submit({ ids: ["p1"], group: "Inbox" }))?.status).toBe("confirmed");
+    expect(paths).toEqual(["/ui/api/profiles/update-file", "/ui/api/profiles/cookies", "/ui/api/profiles/move"]);
   });
 
   test("resource policy GET/PATCH and profile clear-cache clients match real backend route contracts", async () => {

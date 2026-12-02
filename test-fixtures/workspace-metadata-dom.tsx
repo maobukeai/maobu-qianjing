@@ -87,6 +87,13 @@ async function run(scenario: string) {
       assert.equal(metadataDraft(), false);
 
       await updateName("Draft name");
+      request = { mode: "backups", id: 1 };
+      await render();
+      assert.equal(dom.container.querySelector("#wm-tab-backups")?.getAttribute("aria-selected"), "true");
+      request = { mode: "manage", id: 2 };
+      await render();
+      assert.equal(dom.container.querySelector("#wm-tab-workspaces")?.getAttribute("aria-selected"), "true");
+      assert.equal(name().value, "Draft name");
       savedDetails({ color: "#628ac7" }); await refresh();
       assert.equal(name().value, "Draft name");
       assert.equal(button("Purple").getAttribute("aria-pressed"), "true", "Review keeps local control values stable until the user decides");

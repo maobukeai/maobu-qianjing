@@ -1,4 +1,5 @@
 import { isSafeProfileId } from "../src/profile-id.ts";
+import { apiJson, withStandaloneAuthHeaders } from "./api.ts";
 
 export type CookieImportFormat = "single" | "json" | "netscape";
 export interface CookieImportTarget { id: string; name: string; platform?: string }
@@ -46,7 +47,7 @@ const INVALID = "Choose valid environments and complete the cookie input before 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 export const postCookieImport = (ids: string[], input: Record<string, string>) => fetch("/ui/api/profiles/cookies", {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, ...input }),
+  method: "POST", headers: withStandaloneAuthHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ ids, ...input }),
   redirect: "error", credentials: "same-origin", cache: "no-store",
 });
 
@@ -91,7 +92,7 @@ type Reply = { kind: "accepted"; cookieCount: number; live: number; nextStart: n
   | { kind: "rejected"; reason: CookieImportReason } | { kind: "unknown" };
 /** This route reports aggregate timing and explicit failed IDs; it does not report per-ID timing. */
 async function readReply(response: Response, ids: readonly string[], expectedCookieCount: number | null): Promise<Reply> {
-  const body: unknown = await response.json();
+  const body: unknown = await apiJson(response, "/ui/api/profiles/cookies");
   if (!record(body)) return { kind: "unknown" };
   if ((response.status === 400 || response.status === 403) && body.ok === false && typeof body.error === "string"
     && Object.keys(body).every(key => key === "ok" || key === "error")) {

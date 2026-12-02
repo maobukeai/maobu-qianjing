@@ -1,6 +1,6 @@
 [package]
 name = "aliasmode-desktop"
-version = "3.1.0"
+version = "3.1.1"
 description = "Maobu local browser profile manager"
 edition = "2021"
 rust-version = "1.89"

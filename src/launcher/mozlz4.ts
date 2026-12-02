@@ -25,16 +25,24 @@ export function writeFirefoxStartupPage(userDataDir: string, restoreLastSession:
   );
 }
 
+const MAX_MOZLZ4_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+
 /** Firefox's mozLz4 file: "mozLz40\0", the decoded size, then one LZ4 block. */
 export function decodeMozLz4(file: Buffer): Buffer {
   if (file.length < 12 || file.toString("latin1", 0, 8) !== "mozLz40\0") throw new Error("not a mozLz4 file");
-  const out = Buffer.alloc(file.readUInt32LE(8));
+  const uncompressedSize = file.readUInt32LE(8);
+  if (uncompressedSize > MAX_MOZLZ4_UNCOMPRESSED_BYTES) throw new Error("mozLz4 uncompressed size exceeds limit");
+  const out = Buffer.alloc(uncompressedSize);
   let input = 12;
   let output = 0;
   const length = (value: number) => {
     if (value < 15) return value;
     let byte: number;
-    do { byte = file[input++]!; value += byte; } while (byte === 255);
+    do {
+      if (input >= file.length) throw new Error("corrupt mozLz4 block");
+      byte = file[input++]!;
+      value += byte;
+    } while (byte === 255);
     return value;
   };
   while (input < file.length) {
@@ -45,6 +53,7 @@ export function decodeMozLz4(file: Buffer): Buffer {
     input += literals;
     output += literals;
     if (input >= file.length) break;
+    if (input + 2 > file.length) throw new Error("corrupt mozLz4 block");
     const offset = file.readUInt16LE(input);
     input += 2;
     const match = length(token & 15) + 4;

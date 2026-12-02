@@ -209,12 +209,14 @@ test("a slow proxy exit lookup stops waiting and its late answer serves the next
   expect(calls).toBe(1);
 });
 
-test("unsupported TLS-to-proxy input is refused without downgrading or calling a checker", async () => {
-  let calls = 0;
-  expect(await lookupExitLocation({ ...proxy("gate.example.net"), type: "https" }, async () => {
-    calls++; return { json: async () => ({ timezone: "Europe/Paris" }) };
-  })).toBeNull();
-  expect(calls).toBe(0);
+test("HTTPS-to-proxy input routes through local relay rather than downgrading", async () => {
+  const calls: string[] = [];
+  const location = await lookupExitLocation(
+    { ...proxy("gate.example.net"), type: "https" },
+    services({ geojs: { timezone: "Europe/Paris", country_code: "FR", ip: "203.0.113.44" } }, calls),
+  );
+  expect(location).toEqual({ timezone: "Europe/Paris", country: "FR", ip: "203.0.113.44" });
+  expect(calls[0]).toMatch(/^https:\/\/get\.geojs\.io\/v1\/ip\/geo\.json via http:\/\/127\.0\.0\.1:\d+$/);
 });
 
 test("fetch injection receives only the local relay locator rather than proxy credentials", async () => {

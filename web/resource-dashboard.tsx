@@ -6,6 +6,7 @@ import {
   formatCpuPercent,
   formatMemoryBytes,
   hibernateProfile,
+  hibernateOutcomeLabel,
   hibernateProfilesBatch,
   trimAllProfilesMemory,
   trimProfileMemory,
@@ -92,7 +93,7 @@ export function ProfileResourceChip({
   const { t } = useTranslation();
   if (hibernated && !metrics) {
     return (
-      <span className="profile-resource-chip is-hibernated" title={t("Session saved and browser hibernated")}>
+      <span className="profile-resource-chip is-hibernated">
         {t("Hibernated")}
       </span>
     );
@@ -136,7 +137,7 @@ export interface ResourceDashboardDrawerProps {
   profiles: readonly Pick<UiProfile, "id" | "name" | "engine" | "running">[];
   monitor: ResourceMonitorState;
   onRefreshRoster: () => Promise<void>;
-  onFlash?: (message: string) => void;
+  onFlash?: (message: string, tone?: "success" | "info" | "warn") => void;
   actions?: ResourceDashboardActions;
 }
 
@@ -191,15 +192,15 @@ export function ResourceDashboardDrawer({
     setNotice(null);
     try {
       const result = await actions.trimProfile(id);
-      const msg = t("Trimmed memory for {profile} (freed {freed}).", {
+      const msg = result.skipped ? t("This environment is already stopped.") : t("Trimmed memory for {profile} (freed {freed}).", {
         profile: name,
         freed: formatMemoryBytes(result.totalFreedBytes),
       });
       setNotice(msg);
-      onFlash?.(msg);
+      onFlash?.(msg, result.skipped ? "info" : "success");
       await monitor.refreshNow();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t("Could not trim browser memory."));
+      setError(t(failure instanceof Error ? failure.message : "Could not trim browser memory."));
     } finally {
       setBusyKey(null);
     }
@@ -212,14 +213,17 @@ export function ResourceDashboardDrawer({
     setNotice(null);
     try {
       const result = await actions.trimAll();
-      const msg = t("Trimmed memory across running browsers (freed {freed}).", {
-        freed: formatMemoryBytes(result.totalFreedBytes),
-      });
+      const failed = result.results.filter(item => item.running !== false && !item.ok).length;
+      const skipped = result.results.filter(item => item.running === false).length;
+      const freed = formatMemoryBytes(result.totalFreedBytes);
+      const msg = failed || skipped
+        ? t("Memory trim freed {freed}. Skipped {skipped}, failed {failed}.", { freed, skipped, failed })
+        : t("Trimmed memory across running browsers (freed {freed}).", { freed });
       setNotice(msg);
-      onFlash?.(msg);
+      onFlash?.(msg, failed ? "warn" : "success");
       await monitor.refreshNow();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t("Could not trim browser memory."));
+      setError(failure instanceof Error ? t(failure.message) : t("Could not trim browser memory."));
     } finally {
       setBusyKey(null);
     }
@@ -231,13 +235,13 @@ export function ResourceDashboardDrawer({
     setError(null);
     setNotice(null);
     try {
-      await actions.hibernate(id);
-      const msg = t("Saved session and hibernated {profile}.", { profile: name });
+      const { outcome } = await actions.hibernate(id);
+      const msg = t(hibernateOutcomeLabel[outcome], { profile: name });
       setNotice(msg);
-      onFlash?.(msg);
+      onFlash?.(msg, outcome === "unsaved" ? "warn" : outcome === "skipped" ? "info" : "success");
       await Promise.all([onRefreshRoster(), monitor.refreshNow()]);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t("Could not hibernate environment."));
+      setError(t(failure instanceof Error ? failure.message : "Could not hibernate environment."));
     } finally {
       setBusyKey(null);
     }
@@ -250,14 +254,15 @@ export function ResourceDashboardDrawer({
     setNotice(null);
     try {
       const res = await actions.hibernateAll();
-      const msg = t("Hibernated {count} running environments with saved sessions.", {
-        count: res.hibernated.length,
+      const summary = t("Hibernated {count}, skipped {skipped}, failed {failed}.", {
+        count: res.hibernated.length, skipped: res.skippedCount, failed: res.failed.length,
       });
+      const msg = res.unsavedCount ? `${summary} ${t("Unsaved sessions ({count}).", { count: res.unsavedCount })}` : summary;
       setNotice(msg);
-      onFlash?.(msg);
+      onFlash?.(msg, res.failed.length || res.unsavedCount ? "warn" : "success");
       await Promise.all([onRefreshRoster(), monitor.refreshNow()]);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t("Could not hibernate environments."));
+      setError(failure instanceof Error ? t(failure.message) : t("Could not hibernate environments."));
     } finally {
       setBusyKey(null);
     }
@@ -362,7 +367,7 @@ export function ResourceDashboardDrawer({
                     <span className={`resdash-wm-badge wm-${wmLevel}`}>
                       {t(WATERMARK_LABELS[wmLevel])} ·{" "}
                       {t("Max {count} concurrent starts", {
-                        count: snapshot.watermark.recommendedConcurrency,
+                        count: snapshot.watermark.effectiveStartLimit,
                       })}
                     </span>
                   </div>
@@ -482,7 +487,6 @@ export function ResourceDashboardDrawer({
                         <div key={item.id} className="resdash-row">
                           <div className="resdash-row-name">
                             <strong>{item.name}</strong>
-                            <small>{t("Session saved · 0 MB active")}</small>
                           </div>
                           <span className="profile-resource-chip is-hibernated">{t("Hibernated")}</span>
                           <div className="resdash-row-actions">

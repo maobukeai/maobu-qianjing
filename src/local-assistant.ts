@@ -165,7 +165,7 @@ function mapTransportError(error: unknown, active: Operation, path: "/api/tags" 
   return new LocalAssistantError("unavailable");
 }
 function modelsFrom(payload: unknown): { models: AssistantModel[]; excludedRemoteModels: number; remoteNames: Set<string> } {
-  if (!isRecord(payload) || !Array.isArray(payload.models) || payload.models.length > LOCAL_ASSISTANT_LIMITS.models || Object.hasOwn(payload, "error")) return fail("invalid-response");
+  if (!isRecord(payload) || !Array.isArray(payload.models) || payload.models.length > LOCAL_ASSISTANT_LIMITS.models || payload.error != null) return fail("invalid-response");
   const found = new Map<string, AssistantModel>(), remoteNames = new Set<string>();
   for (const entry of payload.models) {
     if (!isRecord(entry)) return fail("invalid-response");
@@ -186,12 +186,14 @@ export class LocalAssistantService {
   private readonly remote: Pick<RemoteAssistantService, "listModels" | "chat">;
   private readonly now: () => number;
   private readonly modelsTimeoutMs: number;
+  private readonly remoteModelsTimeoutMs: number;
   private readonly chatTimeoutMs: number;
   private chatBusy = false;
   constructor(options: LocalAssistantServiceOptions = {}) {
     this.transport = options.transport ?? requestLoopbackJson; this.now = options.now ?? Date.now;
     this.remote = options.remote ?? new RemoteAssistantService();
     this.modelsTimeoutMs = options.modelsTimeoutMs ?? LOCAL_ASSISTANT_LIMITS.modelsTimeoutMs;
+    this.remoteModelsTimeoutMs = options.modelsTimeoutMs ?? 15_000;
     this.chatTimeoutMs = options.chatTimeoutMs ?? LOCAL_ASSISTANT_LIMITS.chatTimeoutMs;
     if (!Number.isInteger(this.modelsTimeoutMs) || this.modelsTimeoutMs < 1 || this.modelsTimeoutMs > LOCAL_ASSISTANT_LIMITS.modelsTimeoutMs || !Number.isInteger(this.chatTimeoutMs) || this.chatTimeoutMs < 1 || this.chatTimeoutMs > LOCAL_ASSISTANT_LIMITS.chatTimeoutMs) return fail("invalid-request");
   }
@@ -211,7 +213,7 @@ export class LocalAssistantService {
     } finally { active.finish(); }
   }
   async listRemoteModels(connection: RemoteAssistantConnection, signal?: AbortSignal): Promise<{ models: AssistantModel[]; excludedRemoteModels: number }> {
-    const active = operation(this.modelsTimeoutMs, signal);
+    const active = operation(this.remoteModelsTimeoutMs, signal);
     try {
       const names = await remoteReply(() => this.remote.listModels(connection, active.signal), active);
       return { models: names.map(name => ({ name, sizeBytes: null, parameterSize: null, quantization: null })), excludedRemoteModels: 0 };
@@ -255,7 +257,7 @@ export class LocalAssistantService {
       });
       if (!isRecord(payload)) return fail("invalid-response");
       if (remoteMetadata(payload) || typeof payload.model === "string" && cloudName(payload.model)) return fail("model-not-local");
-      if (Object.hasOwn(payload, "error")) return fail("provider-error");
+      if (payload.error != null) return fail("provider-error");
       if (payload.done !== true || !isRecord(payload.message) || payload.message.role !== "assistant" || typeof payload.message.content !== "string" || !payload.message.content.trim() || Buffer.byteLength(payload.message.content) > LOCAL_ASSISTANT_LIMITS.answerBytes || Array.isArray(payload.message.tool_calls) && payload.message.tool_calls.length) return fail("invalid-response");
       const model = payload.model === undefined ? validated.model : modelName(payload.model, "invalid-response");
       return { provider: "ollama", model, message: { role: "assistant", content: payload.message.content }, createdAt: typeof payload.created_at === "string" && payload.created_at.length <= 64 && Number.isFinite(Date.parse(payload.created_at)) ? payload.created_at : null,

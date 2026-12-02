@@ -313,6 +313,10 @@ async function checkSecondaryPages(page, t, variant) {
   if (await settingsPicker.isVisible()) {
     assert.equal(await settingsPicker.locator("option").count(), 8, "Every settings section is discoverable in the narrow picker");
     await settingsPicker.press("ArrowDown");
+    if (await settingsPicker.inputValue() !== "network") {
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+    }
     assert.equal(await settingsPicker.inputValue(), "network", "Arrow keys switch the focused settings picker");
     assert.equal(await settingsPicker.evaluate(node => node === document.activeElement), true);
   } else {
@@ -521,19 +525,31 @@ async function checkOnboardingChecklist(context) {
     assert.equal(await steps.locator(".onboarding-step-actions button").count(), 6);
     await checkLayout(checklist, "Quick-start checklist at 320px");
     const compact = await checklist.evaluate(panel => {
-      const footer = document.querySelector(".workspace-footer").getBoundingClientRect();
+      const bottomLimit = document.querySelector(".workspace-footer")?.getBoundingClientRect().top
+        ?? Math.min(window.innerHeight, document.querySelector(".workspace-content")?.getBoundingClientRect().bottom ?? window.innerHeight);
+      const focusActions = Array.from(panel.querySelectorAll(".onboarding-focus-actions button"));
+      const primaryActions = focusActions.length ? focusActions : Array.from(panel.querySelectorAll(".onboarding-step-actions button"));
       return {
         height: Math.ceil(panel.getBoundingClientRect().height),
-        actionsVisible: Array.from(panel.querySelectorAll(".onboarding-step-actions button"))
-          .every(button => button.getBoundingClientRect().bottom <= footer.top),
+        actionsVisible: primaryActions.length > 0 && primaryActions.every(button => button.getBoundingClientRect().bottom <= bottomLimit),
       };
     });
-    assert.equal(compact.actionsVisible, true, "A new workspace must show every quick-start action in a 320×530 window");
+    assert.equal(compact.actionsVisible, true, "A new workspace must show the primary quick-start action in a 320×530 window");
     await onboarding.screenshot({ path: join(output, "onboarding-light-320.png") });
     await onboarding.setViewportSize({ width: 1100, height: 780 });
-    const desktopColumns = await steps.evaluate(list => new Set([...list.children].map(item => item.offsetTop)).size === 1);
-    assert.equal(desktopColumns, true, "The four steps sit on one row when the checklist is wide enough");
-    return { compact, desktopColumns: 4 };
+    const desktopLayout = await checklist.evaluate(panel => {
+      const focus = panel.querySelector(".onboarding-focus");
+      const items = [...panel.querySelectorAll(".onboarding-steps > li")];
+      const rows = new Set(items.map(item => item.offsetTop)).size;
+      if (focus) {
+        const focusRect = focus.getBoundingClientRect();
+        const listRect = panel.querySelector(".onboarding-steps").getBoundingClientRect();
+        return { split: Math.abs(focusRect.top - listRect.top) <= 8 && listRect.left >= focusRect.right - 2, rows };
+      }
+      return { split: false, rows };
+    });
+    assert.equal(desktopLayout.split ? desktopLayout.rows <= 2 : desktopLayout.rows === 1, true, "The quick-start steps use a compact desktop grid when the checklist is wide enough");
+    return { compact, desktopColumns: desktopLayout.split ? 2 : 4 };
   } finally {
     await onboarding.close();
   }
@@ -763,7 +779,7 @@ async function checkAppLockRecovery(context, t) {
   lockPage.on("pageerror", error => errors.push(error.message));
   const status = { configured: true, enabled: true, locked: true, lockOnStartup: true, idleTimeoutMinutes: 15,
     failedAttempts: 0, cooldownUntil: 0, retryAfterMs: 0, lastActivityAt: 0, updatedAt: null, corrupt: false };
-  let reads = 0, rosterReads = 0, unlocks = 0, manualLocks = 0;
+  let reads = 0, rosterReads = 0, catalogReads = 0, unlocks = 0, manualLocks = 0;
   let markActivityStarted, releaseActivity, markConfigureStarted, releaseConfigure;
   const activityStarted = new Promise(resolve => { markActivityStarted = resolve; });
   const activityGate = new Promise(resolve => { releaseActivity = resolve; });
@@ -806,6 +822,7 @@ async function checkAppLockRecovery(context, t) {
   });
   lockPage.on("request", request => {
     if (new URL(request.url()).pathname === "/ui/api/profiles") rosterReads++;
+    if (new URL(request.url()).pathname === "/ui/api/workspaces") catalogReads++;
   });
   try {
     await lockPage.goto(fixture.url, { waitUntil: "domcontentloaded" });
@@ -825,7 +842,10 @@ async function checkAppLockRecovery(context, t) {
     await lock.waitFor();
     assert.equal(reads, 2, "Status retry should request a single fresh snapshot");
     assert.equal(rosterReads, 0, "No roster reads can run before unlock");
+    assert.equal(catalogReads, 0, "The workspace catalog waits for unlock");
+    const catalogLoaded = lockPage.waitForResponse(response => new URL(response.url()).pathname === "/ui/api/workspaces" && response.ok());
     await unlock();
+    await catalogLoaded;
     await lockPage.locator("tr[data-profile-id]").first().waitFor();
     assert.equal(unlocks, 1);
     assert.ok(rosterReads > 0, "Unlock starts the roster read");

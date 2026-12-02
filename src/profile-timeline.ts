@@ -146,8 +146,9 @@ function sanitizeDetailValue(value: unknown, depth: number, seen: Set<object>): 
     let count = 0;
     for (const [key, entry] of Object.entries(value)) {
       if (count >= 24) break;
-      if (!key || key.length > 64 || CONTROL_AND_BIDI_RE.test(key)) continue;
-      if (SENSITIVE_DETAIL_KEY_RE.test(key)) continue;
+      if (!key || key.length > 64 || key.search(CONTROL_AND_BIDI_RE) !== -1) continue;
+      const normalizedKey = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+      if (SENSITIVE_DETAIL_KEY_RE.test(key) || SENSITIVE_DETAIL_KEY_RE.test(normalizedKey)) continue;
       const sanitized = sanitizeDetailValue(entry, depth + 1, seen);
       if (sanitized !== undefined) {
         out[key] = sanitized;

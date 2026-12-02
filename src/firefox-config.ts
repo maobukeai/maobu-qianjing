@@ -637,10 +637,33 @@ export function firefoxPersonaOs(profile: Profile, config: Record<string, JsonVa
  * update would: the runtime and the Firefox version in its user agent change, nothing else.
  * A newer runtime is left alone, and the launcher then refuses it.
  */
+function parseFirefoxRuntimeParts(version: string): { core: number[]; beta: number } | null {
+  const match = version.trim().match(/^(\d+(?:\.\d+)*)(?:-beta\.(\d+))?$/);
+  if (!match) return null;
+  return {
+    core: match[1]!.split(".").map(Number),
+    beta: match[2] ? Number(match[2]) : Number.MAX_SAFE_INTEGER,
+  };
+}
+
+function isOlderFirefoxRuntime(saved: string, current: string): boolean {
+  const a = parseFirefoxRuntimeParts(saved);
+  const b = parseFirefoxRuntimeParts(current);
+  if (!a || !b) {
+    const major = Number.parseInt(saved, 10);
+    return Number.isFinite(major) && major < Number(FIREFOX_UA_MAJOR_VERSION);
+  }
+  const len = Math.max(a.core.length, b.core.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (a.core[i] ?? 0) - (b.core[i] ?? 0);
+    if (diff !== 0) return diff < 0;
+  }
+  return a.beta < b.beta;
+}
+
 function updateFirefoxRuntime(profile: Profile): Profile {
   const firefox = profile.firefox!;
-  const major = Number.parseInt(firefox.runtimeVersion, 10);
-  if (firefox.runtimeVersion === FIREFOX_RUNTIME_VERSION || !(major < Number(FIREFOX_UA_MAJOR_VERSION))) return profile;
+  if (firefox.runtimeVersion === FIREFOX_RUNTIME_VERSION || !isOlderFirefoxRuntime(firefox.runtimeVersion, FIREFOX_RUNTIME_VERSION)) return profile;
   const update = (ua: string) => ua
     .replace(/\brv:\d+\.\d+/, `rv:${FIREFOX_UA_MAJOR_VERSION}.0`)
     .replace(/\bFirefox\/\d+\.\d+/, `Firefox/${FIREFOX_UA_MAJOR_VERSION}.0`);

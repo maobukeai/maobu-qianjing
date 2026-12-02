@@ -5,6 +5,11 @@ import { ScriptError } from "../scripts.ts";
 import { msg, noStoreJson, rejectUntrustedJsonMutation, type UiRuntimeOptions } from "./shared.ts";
 
 /** Routes under `/ui/api/scripts*` protected by agent bearer token and JSON mutation checks. */
+async function readOptionalJson(req: Request): Promise<any> {
+  const raw = await req.text();
+  return raw.trim() ? JSON.parse(raw) : {};
+}
+
 export async function handleScriptsUiRoutes(
   req: Request,
   pathname: string,
@@ -70,7 +75,7 @@ export async function handleScriptsUiRoutes(
     }
     if (pathname === "/ui/api/scripts/recorder/stop" && req.method === "POST") {
       if (!recorder) return noStoreJson({ ok: false, error: "Recorder is unavailable" }, 503);
-      const body = await req.json();
+      const body = await readOptionalJson(req);
       return noStoreJson({ ok: true, recorder: await recorder.stop(body) });
     }
     if (pathname === "/ui/api/scripts/recorder/codegen" && req.method === "POST") {
@@ -118,7 +123,7 @@ export async function handleScriptsUiRoutes(
         return noStoreJson({ ok: true, script });
       }
       if (req.method === "DELETE") {
-        const body = await req.json();
+        const body = await readOptionalJson(req);
         await scripts.library.delete(id, body?.expectedRevision);
         return noStoreJson({ ok: true });
       }

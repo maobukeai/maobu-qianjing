@@ -4,7 +4,7 @@ import { MotionPresence } from "../desktop-motion.tsx";
 import { useTranslation } from "../i18n.tsx";
 import { createImportReceipt, ImportReceiptError, type ImportReceipt } from "../import-receipt-data.ts";
 import { AppIcon, ModalDialog, useDialogKeyboard } from "../ui-primitives.tsx";
-import { workspaceOperationMessage, type WorkspaceOperationCoordinator } from "../workspace-operations.tsx";
+import { workspaceOperationMessage, type WorkspaceOperationCoordinator, type WorkspaceOperationLease } from "../workspace-operations.tsx";
 import {
   countPastedRecords,
   CSV_TEMPLATE,
@@ -27,6 +27,7 @@ export interface PendingCookiesViewState {
 
 export interface UseProfileImportModalOptions {
   workspaceId: string | undefined;
+  ensureWorkspaceId?: () => Promise<string | null>;
   workspaceCoordinator: WorkspaceOperationCoordinator;
   bulkOwnerActiveRef: React.MutableRefObject<boolean>;
   onLoadRoster: () => Promise<unknown>;
@@ -39,6 +40,7 @@ export interface UseProfileImportModalOptions {
 
 export function useProfileImportModal({
   workspaceId,
+  ensureWorkspaceId,
   workspaceCoordinator,
   bulkOwnerActiveRef,
   onLoadRoster,
@@ -90,15 +92,21 @@ export function useProfileImportModal({
       reportError(t("An import is already in progress. Wait for its result before importing again."));
       return false;
     }
-    const lease = workspaceCoordinator.acquire("profile-import", workspaceId);
-    if (!lease) {
-      reportError(t(workspaceOperationMessage(workspaceCoordinator.getSnapshot())));
-      return false;
-    }
     importInFlight.current = true;
     setImportBusy(true);
     reportError(null);
+    let lease: WorkspaceOperationLease | null = null;
     try {
+      let effectiveWorkspaceId = workspaceId;
+      if (!effectiveWorkspaceId && ensureWorkspaceId) {
+        effectiveWorkspaceId = (await ensureWorkspaceId()) ?? undefined;
+        if (!bulkOwnerActiveRef.current) return false;
+      }
+      lease = workspaceCoordinator.acquire("profile-import", effectiveWorkspaceId);
+      if (!lease) {
+        reportError(t(workspaceOperationMessage(workspaceCoordinator.getSnapshot())));
+        return false;
+      }
       const response = await uploadExports(files, assign);
       const receipt = createImportReceipt(response);
       if (!bulkOwnerActiveRef.current) return false;
@@ -118,7 +126,7 @@ export function useProfileImportModal({
       }
       return false;
     } finally {
-      workspaceCoordinator.release(lease);
+      if (lease) workspaceCoordinator.release(lease);
       importInFlight.current = false;
       if (bulkOwnerActiveRef.current) {
         setImportBusy(false);

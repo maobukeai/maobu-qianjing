@@ -29,6 +29,7 @@ interface ManagedStore {
 }
 
 interface ManagedLauncher {
+  captureLocalSession?(profileId: string, opts?: { timeoutMs?: number }): Promise<boolean>;
   stop(profileId: string): Promise<boolean>;
 }
 
@@ -163,6 +164,12 @@ export class ManagedDesktopRuntime {
       const failed: string[] = [];
       for (const { profileId } of store.listLaunches()) {
         try {
+          if (typeof launcher.captureLocalSession === "function") {
+            const captureBudgetMs = Math.min(8_000, Math.max(250, deadline - Date.now() - 1_000));
+            if (captureBudgetMs > 250) {
+              await beforeDeadline(launcher.captureLocalSession(profileId, { timeoutMs: captureBudgetMs }), Date.now() + captureBudgetMs).catch(() => false);
+            }
+          }
           if (await beforeDeadline(launcher.stop(profileId), deadline) !== true) failed.push(profileId);
         } catch {
           failed.push(profileId);

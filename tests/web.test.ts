@@ -338,6 +338,10 @@ test("dashboard enforces security headers, scopes agentNonce to /ui/api/health i
         expect(setCookie).toContain("HttpOnly");
         expect(setCookie).toContain("SameSite=Strict");
 
+        const restored = await fetch(`${standaloneOrigin}/ui/api/app-mode`, { headers: { [STANDALONE_SESSION_HEADER]: accessToken } });
+        expect(restored.headers.get("set-cookie")).toBe(setCookie);
+        expect(restored.headers.get("cache-control")).toBe("no-store");
+
         const cookieHeader = `${STANDALONE_SESSION_COOKIE}=${accessToken}`;
         const authedRoot = await fetch(`${standaloneOrigin}/`, { headers: { Cookie: cookieHeader } });
         expect(authedRoot.status).toBe(200);
@@ -440,6 +444,84 @@ test("serveDashboard enforces 423 Locked app-lock gate across protected routes w
     } finally {
         await server.stopScripts();
         await server.stop(true);
+        store.close();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("serveAutomationApi enforces shared AppLockService 423 and active agent WebSockets close on lock", async () => {
+    const root = mkdtempSync(join(tmpdir(), "maobu-web-applock-shared-"));
+    const paths = statePaths(root);
+    const store = new ProfileStore(paths.database);
+    const { AppLockService } = await import("../src/app-lock.ts");
+    const appLock = new AppLockService({ home: root });
+    const automationToken = "a".repeat(64);
+    const agentNonce = "b".repeat(64);
+    const dashboard = serveDashboard({
+        port: 0,
+        paths,
+        workspaceHome: root,
+        store,
+        launcher: {
+            reconcileOrphans: async () => 0,
+            dataDriveFreeBytes: () => 50 * 1024 ** 3,
+        } as any,
+        appLock,
+        agentNonce,
+        log: () => {},
+    });
+    const automation = serveAutomationApi({
+        port: 0,
+        store,
+        launcher: {} as any,
+        automationToken,
+        appLock,
+        log: () => {},
+    });
+    try {
+        await appLock.setup({ password: "master-pass-123", idleTimeoutMinutes: 15, lockOnStartup: false });
+        const { default: WsClient } = await import("ws");
+        const ws = new WsClient(`ws://127.0.0.1:${dashboard.port}/api/agent/v1/connect`, "aliasmode-agent-v1", {
+            headers: {
+                Authorization: `Bearer ${agentNonce}`,
+            },
+        });
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("ws open timeout")), 3000);
+            ws.once("open", () => { clearTimeout(timer); resolve(); });
+            ws.once("error", (err) => { clearTimeout(timer); reject(err); });
+        });
+        const lockNotice = new Promise<any>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("ws lock notice timeout")), 3000);
+            ws.once("message", (data: Buffer) => { clearTimeout(timer); resolve(JSON.parse(data.toString("utf8"))); });
+        });
+
+        // Lock via dashboard route -> invalidates active WebSocket and blocks automation API with 423
+        const lockRes = await fetch(`http://127.0.0.1:${dashboard.port}/ui/api/app-lock/lock`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "X-Maobu-Settings": "1" },
+            body: "{}",
+        });
+        expect(lockRes.status).toBe(200);
+        expect(await lockNotice).toMatchObject({ ok: false, error: { code: "app_locked" } });
+
+        const blockedWsReply = new Promise<any>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("ws reply timeout")), 3000);
+            ws.once("message", (data: Buffer) => { clearTimeout(timer); resolve(JSON.parse(data.toString("utf8"))); });
+        });
+        ws.send(JSON.stringify({ protocol: "aliasmode-agent-v1", id: 77, method: "profiles.list", params: {} }));
+        expect(await blockedWsReply).toMatchObject({ id: 77, ok: false, error: { code: "app_locked" } });
+        ws.close();
+
+        const autoRes = await fetch(`http://127.0.0.1:${automation.port}/api/v1/user/list`, {
+            headers: { Authorization: `Bearer ${automationToken}` },
+        });
+        expect(autoRes.status).toBe(423);
+        expect((await autoRes.json() as { code?: string }).code).toBe("app_locked");
+    } finally {
+        await automation.stop(true);
+        await dashboard.stopScripts();
+        await dashboard.stop(true);
         store.close();
         rmSync(root, { recursive: true, force: true });
     }

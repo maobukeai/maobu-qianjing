@@ -408,7 +408,7 @@ async function run(scenario: string) {
       assert.equal(workspaceContext?.querySelector("p")?.textContent, "Local workspace");
       assert.equal(workspaceContext?.querySelector("h2")?.textContent, "Inert fixture workspace");
       assert.equal(creations.length, 0); assert.deepEqual(unexpected, []);
-      assert.equal(requests.filter(item => item.path === "/ui/api/settings").length, 3, "Startup proxy check, page preloading and memory saver each read their settings once");
+      assert.equal(requests.filter(item => item.path === "/ui/api/settings").length, 1, "Startup proxy check, page preloading and memory saver deduplicate their initial settings read");
       assert.equal(requests.filter(item => item.path === "/ui/api/settings/fingerprints").length, 1);
       assert.ok(requests.every(item => item.method === "GET"), "Navigating settings must not create profiles, scan ports, or write preferences");
       return;

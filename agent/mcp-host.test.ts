@@ -204,8 +204,8 @@ test("MCP lifecycle tools include directory annotations", async () => {
   });
   expect(tools.find((tool) => tool.name === "aliasmode_browser_select")?.annotations?.destructiveHint).toBe(true);
   expect(tools.find((tool) => tool.name === "aliasmode_browser_status")?.annotations).toMatchObject({
-    readOnlyHint: false,
-    destructiveHint: true,
+    readOnlyHint: true,
+    destructiveHint: false,
   });
   expect(tools.find((tool) => tool.name === "aliasmode_browser_close")?.annotations?.destructiveHint).toBe(true);
   expect(tools.find((tool) => tool.name === "browser_close")?.annotations?.destructiveHint).toBe(true);

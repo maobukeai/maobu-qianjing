@@ -13,7 +13,7 @@ import { parseAppSettings } from "./app-settings.ts";
 import { ASSISTANT_MODEL_SERVICES_FILE, ASSISTANT_MODEL_SERVICES_FILE_LIMIT, AssistantModelServices } from "./assistant-model-services.ts";
 import { deriveWorkspacePasswordKey } from "./encrypted-sync.ts";
 import { PROFILE_TEMPLATES_FILE, PROFILE_TEMPLATE_LIMITS, ProfileTemplateStore } from "./profile-templates.ts";
-import { WorkspaceCatalog, WORKSPACE_COLORS, assertNoWorkspaceLinks, isValidWorkspaceIcon, plainDirectory, workspaceEntryExists, writeWorkspaceJson } from "./workspaces.ts";
+import { WorkspaceCatalog, WORKSPACE_COLORS, CUSTOM_WORKSPACE_ICON_PATTERN, assertNoWorkspaceLinks, isValidWorkspaceIcon, plainDirectory, workspaceEntryExists, writeWorkspaceJson } from "./workspaces.ts";
 
 const MAGIC = Buffer.from("MAOBU-WORKSPACE-BACKUP\0v1\n");
 const ENCRYPTED_MAGIC = Buffer.from("MAOBU-ENCRYPTED-BACKUP\0v1\n");
@@ -25,6 +25,7 @@ const APP_SETTINGS_LIMIT = 64 * 1024;
 const INVALID_APP_SETTINGS = "Backup application settings are invalid or unsupported";
 const ROOT_FILES = new Set(["profiles.sqlite", "config.json", APP_SETTINGS_FILE, PROFILE_TEMPLATES_FILE, ASSISTANT_MODEL_SERVICES_FILE, "shell.json", "workspace.json", "workspace-settings.json"]);
 const ROOT_DIRECTORIES = new Set(["profiles", "extensions", "custom-scripts"]);
+export const WORKSPACE_DATA_ENTRIES: readonly string[] = [...ROOT_FILES, ...ROOT_DIRECTORIES];
 export interface BackupLimits { maxArchiveBytes: number; maxUnpackedBytes: number; maxFileBytes: number; maxFiles: number; maxManifestBytes: number }
 const DEFAULT_LIMITS: BackupLimits = { maxArchiveBytes: 64 * 1024 ** 3, maxUnpackedBytes: 128 * 1024 ** 3, maxFileBytes: 64 * 1024 ** 3, maxFiles: 500_000, maxManifestBytes: 64 * 1024 ** 2 };
 export interface BackupRecord { id: string; name: string; createdAt: number; bytes: number; profileCount: number; path: string; sha256: string; workspaceId: string; workspaceName: string; encrypted?: boolean }
@@ -48,7 +49,8 @@ function safePath(path: unknown, directory = false): asserts path is string {
   if (typeof path !== "string" || !path || Buffer.byteLength(path) > 4096 || /[\\:\x00-\x1f\x7f]/.test(path) || path.startsWith("/")) throw new Error("Unsafe backup entry path");
   const parts = path.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) throw new Error("Unsafe backup entry name");
-  if (parts.length > 128 || (parts.length === 1 ? directory ? !ROOT_DIRECTORIES.has(parts[0]!) : !ROOT_FILES.has(path) : !ROOT_DIRECTORIES.has(parts[0]!))) throw new Error("Backup entry is outside the data allowlist");
+  const isCustomIconEntry = !directory && parts.length === 2 && parts[0] === "workspace-icons" && CUSTOM_WORKSPACE_ICON_PATTERN.test(`custom:${parts[1]}`);
+  if (!isCustomIconEntry && (parts.length > 128 || (parts.length === 1 ? directory ? !ROOT_DIRECTORIES.has(parts[0]!) : !ROOT_FILES.has(path) : !ROOT_DIRECTORIES.has(parts[0]!)))) throw new Error("Backup entry is outside the data allowlist");
 }
 function fileInside(root: string, path: string): string {
   const target = resolve(root, ...path.split("/"));
@@ -426,7 +428,7 @@ export class WorkspaceBackupService {
   }
   private async createArchive(job: BackupJob, password?: string): Promise<void> {
     const root = this.options.catalog.currentRoot;
-    const workspace = this.options.catalog.list().find(item => item.id === this.options.catalog.currentId())!;
+    const workspace = this.options.catalog.currentWorkspace();
     const staging = mkdtempSync(join(this.directory, `.create-${job.id}-`));
     const id = `bak_${randomUUID().replaceAll("-", "")}`;
     const partial = this.partialArchivePath(job.id);
@@ -468,6 +470,12 @@ export class WorkspaceBackupService {
       };
       for (const name of ROOT_DIRECTORIES) if (workspaceEntryExists(join(root, name))) await walk(join(root, name), name);
       for (const name of ROOT_FILES) if (!sources.has(name) && workspaceEntryExists(join(root, name))) await walk(join(root, name), name);
+      const customIconMatch = CUSTOM_WORKSPACE_ICON_PATTERN.exec(workspace.icon);
+      if (customIconMatch) {
+        const iconFile = customIconMatch[1]!;
+        const iconPhysical = join(this.options.catalog.home, "workspace-icons", iconFile);
+        if (workspaceEntryExists(iconPhysical)) await walk(iconPhysical, `workspace-icons/${iconFile}`);
+      }
       const files: ArchiveFile[] = [];
       this.progress(job, { phase: "hashing", totalFiles: sources.size });
       for (const [path, physical] of sources) {
@@ -551,6 +559,30 @@ export class WorkspaceBackupService {
       prepareRestoredAppSettings(staging);
       prepareRestoredProfileTemplates(staging);
       backupModelServices(staging, join(staging, ASSISTANT_MODEL_SERVICES_FILE));
+      const customIconMatch = CUSTOM_WORKSPACE_ICON_PATTERN.exec(manifest.workspace.icon);
+      if (customIconMatch) {
+        const iconFile = customIconMatch[1]!;
+        const stagedIconDir = join(staging, "workspace-icons");
+        const stagedIcon = join(stagedIconDir, iconFile);
+        if (workspaceEntryExists(stagedIcon)) {
+          const stat = lstatSync(stagedIcon);
+          if (!stat.isSymbolicLink() && stat.isFile()) {
+            const targetIconsDir = join(this.options.catalog.home, "workspace-icons");
+            plainDirectory(targetIconsDir, true);
+            const targetIcon = join(targetIconsDir, iconFile);
+            if (!workspaceEntryExists(targetIcon)) {
+              const tempIcon = `${targetIcon}.${randomUUID()}.tmp`;
+              writeFileSync(tempIcon, readFileSync(stagedIcon), { mode: 0o600 });
+              try {
+                renameSync(tempIcon, targetIcon);
+              } finally {
+                if (workspaceEntryExists(tempIcon)) rmSync(tempIcon, { force: true });
+              }
+            }
+          }
+          rmSync(stagedIconDir, { recursive: true, force: true });
+        }
+      }
       const id = `ws_${randomUUID().replaceAll("-", "")}`; const destination = join(parent, id);
       rewriteExtensions(database, staging, destination); inspectDatabase(database); assertNoWorkspaceLinks(staging);
       let name = requestedName;

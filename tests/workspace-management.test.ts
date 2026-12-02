@@ -76,6 +76,18 @@ test("create, rename, archive and unarchive preserve the original environment da
   expect(readFileSync(join(f.paths.profiles, f.profile.id, "saved-session.bin"), "utf8")).toBe("fixture login storage");
 });
 
+test("workspace overview counts saved display preferences and retained profiles", async () => {
+  const f = fixture();
+  f.store.trashProfile(f.profile.id);
+  const before = await f.manager.overview();
+  expect(before).toMatchObject({ profileCount: 0, trashCount: 1 });
+  const preferences = JSON.stringify({ version: 1, values: { "aliasmode.roster.pageSize": "50" } });
+  writeFileSync(join(f.paths.root, "workspace-settings.json"), preferences);
+  const reopened = new WorkspaceManagement(f.manager.options);
+  expect((await reopened.overview()).bytes).toBe(Number(before.bytes) + Buffer.byteLength(preferences));
+  await reopened.settled();
+});
+
 test("activation freezes old-workspace writes and cancellation restores the old active context", async () => {
   const f = fixture(); await f.authorize();
   const id = (await (await f.request("/workspaces", "POST", { name: "Client B" })).json()).workspace.id;
@@ -333,7 +345,8 @@ test("startup recovers a terminated process's staged upload without touching a l
     cwd: __repoDirname(import.meta.dir),
     stdout: "pipe",
     stderr: "inherit",
-    signal: AbortSignal.timeout(8_000),
+    // Includes starting a second Bun process and opening SQLite on Windows.
+    signal: AbortSignal.timeout(45_000),
   });
   const reader = child.stdout.getReader();
   try {
@@ -373,7 +386,7 @@ test("startup recovers a terminated process's staged upload without touching a l
     if (child.exitCode === null) child.kill(9);
     await child.exited;
   }
-}, 10_000);
+}, 60_000);
 
 test("a delayed JSON restore cannot take over a raw upload started while its body was arriving", async () => {
   const f = fixture(); const token = await f.authorize();

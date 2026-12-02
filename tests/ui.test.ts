@@ -616,6 +616,9 @@ test("Local folder routes preserve explicit parents through create, rename and m
     }), {} as any, s);
     try {
         await request("create", { name: "Facebook" });
+        expect((await request("rename", { from: "Facebook", to: "all" }))!.status).toBe(400);
+        expect((await request("create", { name: { typo: "Folder" } }))!.status).toBe(400);
+        expect((await request("delete", { name: ["Facebook"] }))!.status).toBe(400);
         const created = await request("create", { name: "Fitness", parentName: "Facebook" });
         expect((await created!.json()).folder).toEqual({ name: "Facebook/Fitness", parentName: "Facebook", label: "Fitness" });
         const renamed = await request("rename", { from: "Facebook/Fitness", to: "Health" });
@@ -1843,6 +1846,13 @@ test("shell-language round-trips through the server and rejects invalid tags", a
     res = await call(new Request("http://x/ui/api/shell-language"));
     expect(await res!.json()).toEqual({ language: "zh-CN" });
     expect(existsSync(join(root, "shell.json"))).toBe(true);
+    for (const body of ["{", "null", "{}", '{"language":42}']) {
+        res = await call(new Request("http://x/ui/api/shell-language", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body,
+        }));
+        expect(res!.status).toBe(400);
+        expect(await (await call(new Request("http://x/ui/api/shell-language")))!.json()).toEqual({ language: "zh-CN" });
+    }
     // Invalid tags fall back to English instead of being stored.
     res = await call(new Request("http://x/ui/api/shell-language", {
         method: "POST",

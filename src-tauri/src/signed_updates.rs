@@ -9,7 +9,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
-use tauri::{ipc::Channel, AppHandle, WebviewWindow};
+use tauri::{ipc::Channel, AppHandle, Manager, WebviewWindow};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
@@ -452,6 +452,9 @@ pub async fn signed_update_install(
         let _ = on_progress.send(SignedUpdateProgress { phase: "closing", downloaded_bytes: bytes.len() as u64, total_bytes: Some(bytes.len() as u64) });
         state.set("installing", "Signature verified. Saving browser sessions and preparing installation…", Some(info))?;
         install_after_cleanup(|| async {
+            if let Some(sync) = app.try_state::<Arc<crate::win32_sync::SyncController>>() {
+                let _ = sync.emergency_stop("signed_update");
+            }
             if crate::shutdown::graceful_sidecar_cleanup(&sidecar).await.is_err() {
                 let error = "Could not safely close browser sessions. The signed update was cancelled.".to_owned();
                 crate::shutdown::exit_after_cleanup_failure(app.clone(), &sidecar, error.clone());

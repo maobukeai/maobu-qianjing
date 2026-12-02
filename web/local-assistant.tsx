@@ -89,7 +89,7 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
   const { t } = useTranslation();
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434"), [catalog, setCatalog] = useState<LocalModelCatalog | null>(null), [model, setModel] = useState("");
   const [loading, setLoading] = useState(false), [sending, setSending] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState(""), [draft, setDraft] = useState(""), [overview, setOverview] = useState(false), [proposalMode, setProposalMode] = useState(false), [history, setHistory] = useState<ChatMessage[]>([]);
-  const [undo, setUndo] = useState<{ history: ChatMessage[]; source: AssistantTaskSource | null; archivedId?: string } | null>(null);
+  const [undo, setUndo] = useState<{ history: ChatMessage[]; source: AssistantTaskSource | null; historyBoundary: number; archivedId?: string } | null>(null);
   const [conversationCopy, setConversationCopy] = useState<ConversationCopy | null>(null);
   const copyInProgress = useRef(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -321,7 +321,7 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
     const archivedId = archiveCurrentThread();
     const nextThreadId = `thread-${++threadSeq.current}`;
     if (withUndoNotice && history.length) {
-      setUndo({ history, source: taskSource, archivedId });
+      setUndo({ history, source: taskSource, historyBoundary: historyBoundary.current, archivedId });
       setNotice("Conversation cleared. You can undo this before sending a new message.");
     } else {
       setUndo(null);
@@ -510,7 +510,9 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
         setEndpoint(result.endpoint);
         setModel(result.models.some(item => item.name === targetModel) ? targetModel : result.models[0]?.name ?? targetModel);
         setModelEvidence("list");
-      }).catch(() => {});
+      }).catch(err => {
+        if (ownsSession()) setConnectionError(errorMessage(err));
+      });
     }
     rememberLocalOllamaModel(targetEndpoint, targetModel);
     input.current?.focus();
@@ -551,7 +553,11 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
   }
   async function send() {
     const rawDraft = currentDraft.current, content = rawDraft.trim();
-    if (!ownsSession() || !activePage.current || !content || !selectedModel || needsKey || !catalog && !activeService || sending || loading || abort.current || cancellationOwner.current?.status === "pending") return;
+    if (!ownsSession() || !activePage.current || !content || !selectedModel || needsKey || sending || loading || abort.current || cancellationOwner.current?.status === "pending") return;
+    if (!catalog && !activeService) {
+      setError(connectionError || "The local Ollama service is unavailable. Start Ollama and check its local address.");
+      return;
+    }
     if (new TextEncoder().encode(content).length > MESSAGE_BYTES) { setError("Keep each message within 8 KiB."); return; }
     setSlashOpen(false);
     const context = assistantHistory(history.filter(item => item.id >= historyBoundary.current), content);
@@ -953,6 +959,7 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
             {error && <p className="feature-alert" role="alert">{t(error)}</p>}
             {notice && <p role="status">{t(notice)} {undo && <button className="btn xs" type="button" onClick={() => {
               const archivedId = undo.archivedId;
+              historyBoundary.current = undo.historyBoundary;
               setHistory(undo.history); setTaskSource(undo.source); setUndo(null); setNotice("");
               if (archivedId) {
                 setActiveThreadId(archivedId);

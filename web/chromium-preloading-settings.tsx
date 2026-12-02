@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ChromiumPreloadingMode } from "../src/chromium-preloading-preferences.ts";
 import { useTranslation } from "./i18n.tsx";
-import { fetchSettings, patchSettings } from "./settings-api.ts";
+import { fetchSettingsShared, patchSettings } from "./settings-api.ts";
 import { useDesktopCloseDraft } from "./desktop-close.tsx";
 
 /** Saving changes workspace intent only; this component never opens/stops or probes a browser. */
@@ -20,7 +20,7 @@ export function ChromiumPreloadingSettings() {
     const controller = new AbortController(); loading.current = controller;
     setBusy(true); setError(""); setNotice("");
     try {
-      const result = await fetchSettings(controller.signal);
+      const result = await fetchSettingsShared(controller.signal);
       if (state.active && generation === state.generation) { const mode = result.network.chromiumPreloading ?? "browser-default"; setSaved(mode); setValue(mode); }
     } catch {
       if (state.active && generation === state.generation) setError("Page preloading settings could not be loaded. Try again.");

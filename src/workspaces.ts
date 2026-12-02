@@ -107,7 +107,7 @@ export class WorkspaceCatalog {
         writeWorkspaceJson(this.registryPath, { version: 1, activeId: "default", workspaces: [{ id: "default", name: "个人工作区", color: WORKSPACE_COLORS[0], icon: "laptop", createdAt: now, updatedAt: now, lastOpenedAt: 0, archived: false }] });
       });
     }
-    this.read(); this.currentId();
+    this.currentId();
   }
   private read(): WorkspaceRegistry {
     plainDirectory(this.home);
@@ -138,12 +138,19 @@ export class WorkspaceCatalog {
     catch {
       const stat = lstatSync(path);
       if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) throw new Error("Invalid workspace registry lock");
-      let owner: { pid?: number };
-      try { owner = JSON.parse(readFileSync(path, "utf8")); } catch { throw new Error("Workspace registry is locked"); }
-      if (!Number.isSafeInteger(owner.pid) || owner.pid! <= 0) throw new Error("Workspace registry is locked");
-      try { process.kill(owner.pid!, 0); throw new Error("Workspace registry is busy"); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw new Error("Workspace registry is busy");
+      let owner: { pid?: number } | null = null;
+      try {
+        if (stat.size > 0) owner = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        owner = null;
+      }
+      if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid! <= 0) {
+        if (Date.now() - stat.mtimeMs <= 30_000) throw new Error("Workspace registry is locked");
+      } else {
+        try { process.kill(owner.pid!, 0); throw new Error("Workspace registry is busy"); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw new Error("Workspace registry is busy");
+        }
       }
       unlinkSync(path);
       fd = openSync(path, "wx", 0o600);
@@ -158,11 +165,19 @@ export class WorkspaceCatalog {
   }
   list(): Workspace[] { return structuredClone(this.read().workspaces); }
   activeId(): string { return this.read().activeId; }
-  currentId(): string {
-    const entry = this.read().workspaces.find(item => this.location(item.id) === this.currentRoot);
+  private findCurrent(registry: WorkspaceRegistry): Workspace {
+    // read() has already validated every named location in this snapshot.
+    const entry = registry.workspaces.find(item =>
+      (item.id === "default" ? this.home : join(this.home, "workspaces", item.id)) === this.currentRoot);
     if (!entry) throw new Error("Current data root is not a registered workspace");
     plainDirectory(this.currentRoot);
-    return entry.id;
+    return entry;
+  }
+  currentWorkspace(): Workspace { return this.findCurrent(this.read()); }
+  currentId(): string { return this.currentWorkspace().id; }
+  snapshot(): { currentId: string; activeId: string; workspaces: Workspace[] } {
+    const registry = this.read();
+    return { currentId: this.findCurrent(registry).id, activeId: registry.activeId, workspaces: registry.workspaces };
   }
   pathFor(id: string): string {
     if (!this.read().workspaces.some(entry => entry.id === id)) throw new Error("Workspace not found");
@@ -225,7 +240,7 @@ export class WorkspaceCatalog {
     return this.lock(() => {
       const registry = this.read(); const entry = registry.workspaces.find(item => item.id === id);
       if (!entry) throw new Error("Workspace not found");
-      if (archived && (id === "default" || id === registry.activeId || id === this.currentId())) throw new Error("The default or active workspace cannot be archived");
+      if (archived && (id === "default" || id === registry.activeId || id === this.findCurrent(registry).id)) throw new Error("The default or active workspace cannot be archived");
       entry.archived = archived; entry.updatedAt = Date.now();
       writeWorkspaceJson(this.registryPath, registry); return structuredClone(entry);
     });

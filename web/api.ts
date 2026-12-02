@@ -227,7 +227,7 @@ export async function saveShellLanguage(language: string): Promise<void> {
     if (!response.ok || body.ok !== true)
         throw new Error(body.error || "Could not save language preference");
 }
-function isValidRuntimeDownloadItem(item: RuntimeDownload | null): item is RuntimeDownload {
+export function isValidRuntimeDownloadItem(item: RuntimeDownload | null): item is RuntimeDownload {
     return !!item
         && (item.runtime === "aliasmode" || item.runtime === "cloakbrowser" || item.runtime === "firefox")
         && Number.isSafeInteger(item.receivedBytes) && item.receivedBytes >= 0
@@ -311,7 +311,7 @@ export async function fetchDiskSpace(): Promise<DiskSpace> {
 }
 /** Never leak an HTML fallback into a raw JSON.parse SyntaxError. A dashboard
  * bundle and its local server can briefly differ after an update/restart. */
-async function apiJson(response: Response, path: string): Promise<any> {
+export async function apiJson(response: Response, path: string): Promise<any> {
     const text = await response.text();
     if (response.status === 401) {
         let detail = "";
@@ -326,14 +326,10 @@ async function apiJson(response: Response, path: string): Promise<any> {
         }
         throw notifyUnauthorizedResponse(401, path, detail) ?? new UnauthorizedError(detail, path);
     }
+    let parsed;
     try {
-        const parsed = text.trim() ? JSON.parse(text) : {};
-        if (response.status === 423) {
-            notifyAppLockedFromResponse(response.status, parsed);
-        }
-        return parsed;
-    }
-    catch {
+        parsed = JSON.parse(text);
+    } catch {
         const contentType = response.headers.get("content-type") || "unknown content type";
         const guidance = response.status >= 500
             ? "The local server failed before it could return JSON; check aliasmode.log, restart 猫步·千境, then reload this page."
@@ -341,10 +337,14 @@ async function apiJson(response: Response, path: string): Promise<any> {
         throw new Error(`猫步·千境 API ${path} returned non-JSON (${response.status}, ${contentType}). ` +
             guidance);
     }
+    if (response.status === 423 && parsed && typeof parsed === "object") notifyAppLockedFromResponse(response.status, parsed);
+    return parsed;
 }
 async function post(path: string): Promise<any> {
     const r = await apiFetch(path, { method: "POST" });
-    return apiJson(r, path);
+    const body = await apiJson(r, path);
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.ok !== "boolean" || (!r.ok && body.ok === true)) throw new Error("The local service returned an incomplete action result.");
+    return body;
 }
 // This conditional cache belongs to one document/module only, never browser storage.
 let profileRosterCache: { origin: string; etag: string | null; roster: UiRoster } | null = null;
@@ -371,14 +371,32 @@ export async function fetchProfiles(): Promise<UiRoster> {
         const body = await apiJson(r, path);
         const updated = newer(); if (updated) return updated.roster;
         if (!r.ok || !body || !Array.isArray(body.profiles)) throw new Error(body?.error || "猫步·千境 API returned no profile roster");
+        const profileIds = new Set<string>();
+        const folderNames = new Set<string>();
+        if (body.folders != null && (!Array.isArray(body.folders) || !body.folders.every((folder: FolderInfo | null) => {
+            if (!folder || typeof folder.name !== "string" || !folder.name || folderNames.has(folder.name)
+                || (folder.parentName != null && typeof folder.parentName !== "string")
+                || (folder.label != null && typeof folder.label !== "string")) return false;
+            folderNames.add(folder.name);
+            return true;
+        }))) throw new Error("The local server returned invalid roster folders.");
         const roster: UiRoster = {
             profiles: body.profiles.map((profile: UiProfile) => {
-                const engine = profile.engine === "firefox" ? "firefox" : "chromium";
-                if (engine === "firefox") {
-                    const { debugPort: _debugPort, ...firefoxProfile } = profile;
-                    return { ...firefoxProfile, engine };
+                if (!profile || !isSafeProfileId(profile.id) || profileIds.has(profile.id)
+                    || (profile.name != null && typeof profile.name !== "string")
+                    || (profile.group != null && typeof profile.group !== "string")
+                    || (profile.proxy != null && typeof profile.proxy !== "string")
+                    || (profile.customNo != null && typeof profile.customNo !== "string")
+                    || (profile.tags != null && (!Array.isArray(profile.tags) || !profile.tags.every(tag => typeof tag === "string")))) {
+                    throw new Error("The local server returned an invalid roster entry.");
                 }
-                return { ...profile, engine };
+                profileIds.add(profile.id);
+                const normalized: UiProfile = {
+                    ...profile, engine: profile.engine === "firefox" ? "firefox" : "chromium",
+                    name: profile.name ?? "", group: profile.group ?? "", tags: profile.tags ?? [],
+                };
+                if (normalized.engine === "firefox") delete normalized.debugPort;
+                return normalized;
             }),
             groups: Array.isArray(body.groups) ? body.groups.filter((name: unknown) => typeof name === "string") : [],
             ...(Array.isArray(body.folders) ? { folders: body.folders } : {}),
@@ -605,13 +623,30 @@ export async function moveProfiles(ids: string[], group: string): Promise<any> {
     });
     return apiJson(r, "/ui/api/profiles/move");
 }
-export async function deleteProfiles(ids: string[]): Promise<any> {
+type DeleteReceipt = { ok: true; deleted: number; locked: string[]; failed: string[] } | { ok: false; error: string; locked?: string[] };
+export async function deleteProfiles(ids: string[]): Promise<DeleteReceipt> {
     const r = await apiFetch("/ui/api/profiles/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids }),
     });
-    return apiJson(r, "/ui/api/profiles/delete");
+    const body = await apiJson(r, "/ui/api/profiles/delete");
+    if (body?.ok === false) {
+        const locked = Array.isArray(body.locked) && body.locked.every((id: unknown) => typeof id === "string") ? body.locked : undefined;
+        return { ok: false, error: typeof body.error === "string" ? body.error : "", ...(locked ? { locked } : {}) };
+    }
+    const selected = new Set(ids);
+    const locked = body?.locked === undefined ? [] : body.locked;
+    const failed = body?.failed === undefined ? [] : body.failed;
+    if (r.ok && body?.ok === true && Number.isSafeInteger(body.deleted) && body.deleted >= 0
+        && Array.isArray(locked) && Array.isArray(failed)) {
+        const remaining = [...locked, ...failed];
+        if (remaining.every(id => selected.has(id)) && new Set(remaining).size === remaining.length
+            && body.deleted + remaining.length <= selected.size) {
+            return { ok: true, deleted: body.deleted, locked, failed };
+        }
+    }
+    throw new Error("The local server returned an invalid Trash result.");
 }
 export interface ProxyCheckInput {
     type?: string;
@@ -845,8 +880,10 @@ export async function exportProfiles(ids: string[], format: ExportFormat, onProg
         throw new Error(body.error || "export failed");
     }
     let blob: Blob | undefined;
-    if (r.headers.get("content-type")?.includes("application/x-ndjson")) {
-        const reader = r.body!.getReader();
+    const mime = r.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    const expectedMime = { csv: "text/csv", txt: "text/plain", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }[format];
+    if (mime === "application/x-ndjson" && r.body) {
+        const reader = r.body.getReader();
         const decoder = new TextDecoder();
         let pending = "";
         try {
@@ -876,8 +913,11 @@ export async function exportProfiles(ids: string[], format: ExportFormat, onProg
             reader.releaseLock();
         }
     }
-    else {
+    else if (mime === expectedMime || mime === "application/octet-stream") {
         blob = await r.blob();
+    } else {
+        await r.body?.cancel();
+        throw new Error("The local server did not return an export file.");
     }
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

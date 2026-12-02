@@ -33,7 +33,7 @@ import {
   supportsSourceScripts,
   type RpaRecorderManagerOptions,
 } from "./rpa-recorder.ts";
-import { getRpaTemplate } from "./rpa-templates.ts";
+import { getRpaTemplate, validateTemplateInputs } from "./rpa-templates.ts";
 
 export { scriptRunnerEnvironment };
 
@@ -753,6 +753,18 @@ export class ScriptSupervisor {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
       throw new ScriptError("Parallel browsers must be a positive whole number");
     }
+    const boundedConcurrency = Math.min(concurrency, 32);
+    let effectiveInputs = request.inputs;
+    if (request.scriptId.startsWith("template:")) {
+      const templateId = request.scriptId.slice("template:".length);
+      const template = getRpaTemplate(templateId);
+      if (!template) throw new ScriptError("Template not found", 404);
+      const checked = validateTemplateInputs(template, request.inputs);
+      if (!checked.ok) {
+        throw new ScriptError(checked.errors[0] ?? "Invalid template inputs", 400);
+      }
+      effectiveInputs = checked.inputs;
+    }
     const uniqueProfileIds = [...new Set(request.profileIds)];
 
     let busyError: string | null = null;
@@ -804,7 +816,7 @@ export class ScriptSupervisor {
       this.runs.set(runId, run);
       this.queuedRuns.push({
         run,
-        request: { ...request, concurrency },
+        request: { ...request, inputs: effectiveInputs, concurrency: boundedConcurrency },
         uniqueProfileIds,
         resolveDone,
       });
@@ -838,7 +850,7 @@ export class ScriptSupervisor {
     this.runs.set(runId, run);
     this.latestRunId = runId;
     this.emitRunChanged(run);
-    run.done = this.run(run, { ...request, concurrency });
+    run.done = this.run(run, { ...request, inputs: effectiveInputs, concurrency: boundedConcurrency });
     return structuredClone(run.view);
   }
 

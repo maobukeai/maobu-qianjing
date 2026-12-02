@@ -5,7 +5,7 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -136,9 +136,11 @@ function createOrLoadPersistedKey(keyPath: string): Buffer {
   const encoded = process.platform === "win32"
     ? "DPAPI:" + runDpapiKeyCommand(PROTECT_KEY_SCRIPT, fresh.toString("base64")).toString("base64")
     : fresh.toString("hex");
+  const tempPath = `${keyPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    writeFileSync(keyPath, encoded + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
-    try { chmodSync(keyPath, 0o600); } catch {}
+    writeFileSync(tempPath, encoded + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
+    try { chmodSync(tempPath, 0o600); } catch {}
+    linkSync(tempPath, keyPath);
     cachedKeys.set(keyPath, fresh);
     return fresh;
   } catch (err) {
@@ -149,6 +151,8 @@ function createOrLoadPersistedKey(keyPath: string): Buffer {
       return existing;
     }
     throw err;
+  } finally {
+    try { if (existsSync(tempPath)) unlinkSync(tempPath); } catch {}
   }
 }
 

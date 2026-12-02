@@ -114,8 +114,9 @@ async def run_script(input_value: dict) -> None:
         if not artifacts_dir or screenshot_count >= MAX_SCREENSHOTS_PER_PROFILE:
             return None
         target_page = page
-        if target_page is None and context is not None and getattr(context, "pages", None):
-            target_page = context.pages[-1]
+        if (target_page is None or (callable(getattr(target_page, "is_closed", None)) and target_page.is_closed())) and context is not None and getattr(context, "pages", None):
+            open_pages = [p for p in context.pages if not (callable(getattr(p, "is_closed", None)) and p.is_closed())]
+            target_page = open_pages[-1] if open_pages else None
         if target_page is None or not callable(getattr(target_page, "screenshot", None)):
             return None
         data = await _capture_page_jpeg(target_page, timeout_sec)

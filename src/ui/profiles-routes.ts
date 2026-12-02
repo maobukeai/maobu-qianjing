@@ -149,24 +149,31 @@ export async function handleProfilesUiRoutes(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json()) as { ids?: unknown };
-      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      const body = await req.json().catch(() => null);
+      const ids: unknown[] = Array.isArray(body?.ids) ? body.ids : [];
       if (ids.length === 0) return Response.json({ ok: false, error: "no profiles selected" }, { status: 400 });
-      if (ids.some((id) => !isSafeProfileId(id))) {
+      if (!ids.every(isSafeProfileId)) {
         return Response.json({ ok: false, error: PROFILE_ID_ERROR, deleted: 0 }, { status: 400 });
       }
-      const existing = ids.filter((id) => store.getProfile(id));
-      await Promise.all(existing.map((id) => launcher.cacheCleanupSettled(id)));
-      const locked = existing.filter((id) => launcher.profileDeletionBlocked(id));
-      if (locked.length > 0) {
-        return Response.json(
-          { ok: false, error: "close open profiles before deleting them", deleted: 0, locked },
-          { status: 409 },
-        );
+      const selected = new Map<string, string>();
+      for (const id of new Set(ids)) {
+        const identity = store.getProfileIncarnation(id);
+        if (identity) selected.set(id, identity);
       }
-      let deleted = 0;
-      for (const id of existing) {
-        if (store.trashProfile(id)) {
+      await Promise.all([...selected.keys()].map((id) => launcher.cacheCleanupSettled(id)));
+      if (req.signal.aborted) return Response.json({ ok: false, error: "Operation cancelled", deleted: 0 }, { status: 409 });
+      return store.withTransaction(() => {
+        const existing = [...selected.keys()].filter(id => selected.get(id) === store.getProfileIncarnation(id));
+        const locked = existing.filter(id => launcher.profileDeletionBlocked(id));
+        if (locked.length > 0) {
+          return Response.json(
+            { ok: false, error: "close open profiles before deleting them", deleted: 0, locked },
+            { status: 409 },
+          );
+        }
+        let deleted = 0;
+        for (const id of existing) {
+          if (!store.trashProfile(id)) continue;
           deleted++;
           recordProfileEvent(store, {
             profileId: id,
@@ -176,8 +183,8 @@ export async function handleProfilesUiRoutes(
             summary: "Moved environment to Trash.",
           });
         }
-      }
-      return Response.json({ ok: true, deleted, locked: [] });
+        return Response.json({ ok: true, deleted, locked: [] });
+      }, "immediate");
     } catch (e) {
       return Response.json({ ok: false, error: msg(e) }, { status: 500 });
     }
@@ -283,36 +290,57 @@ export async function handleProfilesUiRoutes(
           },
         });
       }
+      let releaseLease: (() => void) | null = null;
+      try {
+        releaseLease = options.workspaceManagement?.acquireMutationLease() ?? null;
+      } catch (error) {
+        return Response.json({ ok: false, error: msg(error) }, { status: 423 });
+      }
+      const finishLease = () => {
+        const release = releaseLease;
+        releaseLease = null;
+        release?.();
+      };
       let clientGone = false;
       req.signal.addEventListener("abort", () => { clientGone = true; });
       const encoder = new TextEncoder();
-      const records = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          const send = (record: unknown) => {
-            if (clientGone) return;
+      let records: ReadableStream<Uint8Array>;
+      try {
+        records = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const send = (record: unknown) => {
+              if (clientGone) return;
+              try {
+                controller.enqueue(encoder.encode(JSON.stringify(record) + "\n"));
+              } catch {
+                clientGone = true;
+              }
+            };
             try {
-              controller.enqueue(encoder.encode(JSON.stringify(record) + "\n"));
-            } catch {
-              clientGone = true;
+              send({ type: "progress", completed: 0, total: ids.length });
+              const profiles = await collectProfiles(
+                (completed) => send({ type: "progress", completed, total: ids.length }),
+                () => clientGone,
+              );
+              if (clientGone) return;
+              const { mime, bytes } = await buildExportFile(profiles);
+              send({ type: "file", mime, data: Buffer.from(bytes).toString("base64") });
+            } catch (error) {
+              send({ type: "error", error: msg(error) });
+            } finally {
+              finishLease();
+              try { controller.close(); } catch {}
             }
-          };
-          try {
-            send({ type: "progress", completed: 0, total: ids.length });
-            const profiles = await collectProfiles(
-              (completed) => send({ type: "progress", completed, total: ids.length }),
-              () => clientGone,
-            );
-            if (clientGone) return;
-            const { mime, bytes } = await buildExportFile(profiles);
-            send({ type: "file", mime, data: Buffer.from(bytes).toString("base64") });
-          } catch (error) {
-            send({ type: "error", error: msg(error) });
-          } finally {
-            try { controller.close(); } catch {}
-          }
-        },
-        cancel() { clientGone = true; },
-      });
+          },
+          cancel() {
+            clientGone = true;
+            finishLease();
+          },
+        });
+      } catch (error) {
+        finishLease();
+        throw error;
+      }
       return new Response(records, {
         headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" },
       });

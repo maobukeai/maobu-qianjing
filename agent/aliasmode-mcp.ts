@@ -198,7 +198,9 @@ async function browser(args: string[]): Promise<unknown> {
         ...(has(rest, "headless") ? { headless: true } : {}),
         ...(values(rest, "url").length ? { startupUrls: values(rest, "url") } : {}),
       });
-      await client.call("browser.detach", { profileId });
+      if (!opened.alreadyOpen) {
+        await client.call("browser.detach", { profileId });
+      }
       return {
         profileId: opened.profileId,
         ...(opened.engine === "firefox"
@@ -237,12 +239,17 @@ async function playwright(args: string[]): Promise<unknown> {
           env: childEnvironment({ ALIASMODE_CDP_ENDPOINT: opened.ws }),
         });
         let stdout = "";
+        let stderr = "";
         child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
-        child.stderr.on("data", () => {});
+        child.stderr.on("data", (chunk) => { if (stderr.length < 4096) stderr += chunk.toString("utf8"); });
         child.once("error", reject);
         child.once("exit", (code) => {
-          if (code !== 0) reject(new Error("Playwright script failed"));
-          else resolveOutput(stdout);
+          if (code !== 0) {
+            const detail = stderr.trim();
+            reject(new Error(detail ? `Playwright script failed: ${detail.slice(0, 400)}` : "Playwright script failed"));
+          } else {
+            resolveOutput(stdout);
+          }
         });
       });
       return JSON.parse(output);

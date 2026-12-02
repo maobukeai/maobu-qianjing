@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isAppLockedError,
   isUnauthorizedError,
+  isValidRuntimeDownloadItem,
   openUiEventStream,
   type ProfileLifecycleEvent,
   type RuntimeDownload,
@@ -112,23 +113,7 @@ function parseLifecycleEvent(data: unknown): ProfileLifecycleEvent | null {
 function parseDownloadsEvent(data: unknown): RuntimeDownload[] | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const downloads = (data as { downloads?: unknown }).downloads;
-  if (!Array.isArray(downloads)) return null;
-  for (const item of downloads) {
-    if (
-      !item ||
-      typeof item !== "object" ||
-      (item.runtime !== "aliasmode" && item.runtime !== "cloakbrowser" && item.runtime !== "firefox") ||
-      !Number.isSafeInteger(item.receivedBytes) ||
-      item.receivedBytes < 0 ||
-      !Number.isSafeInteger(item.totalBytes) ||
-      item.totalBytes < 0 ||
-      (item.status !== undefined && item.status !== "downloading" && item.status !== "paused") ||
-      (item.bytesPerSec !== undefined && (typeof item.bytesPerSec !== "number" || !Number.isFinite(item.bytesPerSec) || item.bytesPerSec < 0))
-    ) {
-      return null;
-    }
-  }
-  return downloads as RuntimeDownload[];
+  return Array.isArray(downloads) && downloads.every(isValidRuntimeDownloadItem) ? downloads : null;
 }
 
 type StreamState = "idle" | "connecting" | "sse" | "reconnecting" | "unauthorized";

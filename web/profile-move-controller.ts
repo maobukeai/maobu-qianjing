@@ -1,4 +1,5 @@
 import { isSafeProfileId } from "../src/profile-id.ts";
+import { apiJson, withStandaloneAuthHeaders } from "./api.ts";
 
 export interface ProfileMoveAttempt { readonly id: number; readonly ids: readonly string[]; readonly group: string; readonly workspaceId: string | null; }
 export interface ProfileMoveResult {
@@ -32,7 +33,10 @@ const REJECTED = "The move was rejected. Your environments and destination are k
 const UNKNOWN = "The move response could not be confirmed. Check the result before sending another move.";
 const READ_FAILED = "The move was reported, but the environment list could not refresh. Check the result.";
 const copy = (ids: readonly string[]) => Object.freeze([...ids]);
-const defaultMove = (ids: string[], group: string) => fetch("/ui/api/profiles/move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, group }) });
+const defaultMove = (ids: string[], group: string) => fetch("/ui/api/profiles/move", {
+  method: "POST", headers: withStandaloneAuthHeaders({ "Content-Type": "application/json" }),
+  body: JSON.stringify({ ids, group }), redirect: "error",
+});
 
 /** One session-only operation. It retains IDs and the destination, never account/session data. */
 export function createProfileMoveController(options: ProfileMoveControllerOptions) {
@@ -73,7 +77,7 @@ export function createProfileMoveController(options: ProfileMoveControllerOption
     try {
       if (!checking) {
         let response: Response, body: unknown;
-        try { response = await (options.move ?? defaultMove)([...request.ids], request.group); body = await response.json(); }
+        try { response = await (options.move ?? defaultMove)([...request.ids], request.group); body = await apiJson(response, "/ui/api/profiles/move"); }
         catch { return settle(result(request, "unconfirmed", null, [], request.ids, [], [], UNKNOWN)); }
         if (!active) return null;
         const reply = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;

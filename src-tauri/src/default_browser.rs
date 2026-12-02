@@ -470,31 +470,11 @@ mod win_impl {
             Some("https"),
             PROG_ID_URL,
         )?;
-        write_hkcu_sz(
-            &format!(r"{CAPABILITIES_PATH}\FileAssociations"),
-            Some(".htm"),
-            PROG_ID_HTML,
-        )?;
-        write_hkcu_sz(
-            &format!(r"{CAPABILITIES_PATH}\FileAssociations"),
-            Some(".html"),
-            PROG_ID_HTML,
-        )?;
-
         let url_class = format!(r"Software\Classes\{PROG_ID_URL}");
         write_hkcu_sz(&url_class, None, "猫步·千境 URL")?;
         write_hkcu_sz(&url_class, Some("URL Protocol"), "")?;
         write_hkcu_sz(&format!(r"{url_class}\DefaultIcon"), None, &icon_value)?;
         write_hkcu_sz(&format!(r"{url_class}\shell\open\command"), None, &open_cmd)?;
-
-        let html_class = format!(r"Software\Classes\{PROG_ID_HTML}");
-        write_hkcu_sz(&html_class, None, "猫步·千境 HTML Document")?;
-        write_hkcu_sz(&format!(r"{html_class}\DefaultIcon"), None, &icon_value)?;
-        write_hkcu_sz(
-            &format!(r"{html_class}\shell\open\command"),
-            None,
-            &open_cmd,
-        )?;
 
         let app_class = format!(r"Software\Classes\Applications\{exe_filename}");
         write_hkcu_sz(&app_class, Some("FriendlyAppName"), APP_DISPLAY_NAME)?;
@@ -513,6 +493,11 @@ mod win_impl {
         ))?;
         delete_hkcu_tree(&format!(r"Software\Classes\{PROG_ID_URL}"))?;
         delete_hkcu_tree(&format!(r"Software\Classes\{PROG_ID_HTML}"))?;
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str()) {
+                delete_hkcu_tree(&format!(r"Software\Classes\Applications\{exe_name}"))?;
+            }
+        }
         unsafe {
             SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         }

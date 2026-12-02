@@ -40,20 +40,52 @@ export interface DevicePanelProps {
 
 const COLOR_LABELS: Record<string, string> = { "#8169c8": "Purple", "#628ac7": "Blue", "#638f77": "Green", "#c4905b": "Amber", "#b87594": "Rose", "#7c7d8e": "Slate" };
 const METADATA_LABELS: Record<keyof WorkspaceMetadata, string> = { name: "Workspace name", color: "Workspace color", icon: "Workspace icon" };
-interface WorkspaceContextValue { catalog: WorkspaceCatalog | null; currentWorkspace: WorkspaceRecord | undefined; currentName: string; loading: boolean; error: string | null; refresh: (signal?: AbortSignal) => Promise<WorkspaceCatalog | null>; acceptRecord: (workspace: WorkspaceRecord) => void; acceptActiveId: (id: string) => void; activity: WorkspaceActivityState; setActivity: (activity: WorkspaceActivityState) => void; }
+interface WorkspaceContextValue { catalog: WorkspaceCatalog | null; currentWorkspace: WorkspaceRecord | undefined; currentName: string; loading: boolean; error: string | null; refresh: (signal?: AbortSignal) => Promise<WorkspaceCatalog | null>; ensureCatalog: () => Promise<WorkspaceCatalog | null>; acceptRecord: (workspace: WorkspaceRecord) => void; acceptActiveId: (id: string) => void; activity: WorkspaceActivityState; setActivity: (activity: WorkspaceActivityState) => void; }
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
-export function WorkspaceProvider({ children, initialCatalog }: { children: ReactNode; initialCatalog?: WorkspaceCatalog }) {
+export function WorkspaceProvider({ children, initialCatalog, autoRefresh = true }: { children: ReactNode; initialCatalog?: WorkspaceCatalog; autoRefresh?: boolean }) {
   const [coordinator] = useState(() => createWorkspaceOperationCoordinator(initialCatalog));
   const [catalog, setCatalog] = useState<WorkspaceCatalog | null>(initialCatalog ?? null), [loading, setLoading] = useState(!initialCatalog), [error, setError] = useState<string | null>(null);
   const [activity, setActivity] = useState<WorkspaceActivityState>({ job: null, dirty: false });
   const catalogRef = useRef(catalog);
   const catalogRevision = useRef(0);
-  const refresh = useCallback(async (signal?: AbortSignal) => { const revision = ++catalogRevision.current; setLoading(true); try { const next = await fetchWorkspaces(signal); if (!signal?.aborted && revision === catalogRevision.current) { catalogRef.current = next; coordinator.setWorkspace(next.currentId, next.activeId); setCatalog(next); setError(null); } return next; } catch (e) { if (!signal?.aborted && revision === catalogRevision.current) setError(errorMessage(e)); return null; } finally { if (!signal?.aborted && revision === catalogRevision.current) setLoading(false); } }, [coordinator]);
+  const inFlightRefreshRef = useRef<Promise<WorkspaceCatalog | null> | null>(null);
+  const refresh = useCallback((signal?: AbortSignal) => {
+    const revision = ++catalogRevision.current;
+    setLoading(true);
+    const task = (async () => {
+      try {
+        const next = await fetchWorkspaces(signal);
+        if (!signal?.aborted && revision === catalogRevision.current) {
+          catalogRef.current = next;
+          coordinator.setWorkspace(next.currentId, next.activeId);
+          setCatalog(next);
+          setError(null);
+        }
+        return next;
+      } catch (e) {
+        if (!signal?.aborted && revision === catalogRevision.current) setError(errorMessage(e));
+        return null;
+      } finally {
+        if (revision === catalogRevision.current) {
+          if (!signal?.aborted) setLoading(false);
+          inFlightRefreshRef.current = null;
+        }
+      }
+    })();
+    inFlightRefreshRef.current = task;
+    return task;
+  }, [coordinator]);
+  const ensureCatalog = useCallback(async () => catalogRef.current ?? (inFlightRefreshRef.current ? await inFlightRefreshRef.current : await refresh()), [refresh]);
   const acceptRecord = useCallback((workspace: WorkspaceRecord) => { const old = catalogRef.current; if (old) { catalogRevision.current++; setLoading(false); const next = { ...old, workspaces: old.workspaces.some(item => item.id === workspace.id) ? old.workspaces.map(item => item.id === workspace.id ? workspace : item) : [...old.workspaces, workspace] }; catalogRef.current = next; setCatalog(next); } }, []);
   const acceptActiveId = useCallback((id: string) => { const current = catalogRef.current; if (current) { catalogRevision.current++; setLoading(false); const next = { ...current, activeId: id }; catalogRef.current = next; coordinator.setWorkspace(next.currentId, id); setCatalog(next); } }, [coordinator]);
-  useEffect(() => { const controller = new AbortController(); void refresh(controller.signal); return () => controller.abort(); }, [refresh]);
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    return () => controller.abort();
+  }, [autoRefresh, refresh]);
   const currentWorkspace = catalog?.workspaces.find(workspace => workspace.id === catalog.currentId);
-  return <WorkspaceOperationsProvider coordinator={coordinator}><WorkspaceContext.Provider value={{ catalog, currentWorkspace, currentName: currentWorkspace?.name ?? "", loading, error, refresh, acceptRecord, acceptActiveId, activity, setActivity }}>{children}</WorkspaceContext.Provider></WorkspaceOperationsProvider>;
+  return <WorkspaceOperationsProvider coordinator={coordinator}><WorkspaceContext.Provider value={{ catalog, currentWorkspace, currentName: currentWorkspace?.name ?? "", loading, error, refresh, ensureCatalog, acceptRecord, acceptActiveId, activity, setActivity }}>{children}</WorkspaceContext.Provider></WorkspaceOperationsProvider>;
 }
 export function useWorkspaceCatalog(): WorkspaceContextValue { const value = useContext(WorkspaceContext); if (!value) throw new Error("WorkspaceProvider is required."); return value; }
 const PHASE_LABELS: Record<string, string> = { queued: "Waiting to start", scanning: "Scanning workspace", checking: "Checking workspace", preparing: "Preparing workspace task", snapshot: "Taking a database snapshot", hashing: "Verifying files", compressing: "Compressing backup", copying: "Copying workspace data", archiving: "Creating archive", packing: "Creating archive", verifying: "Verifying backup", validating: "Validating backup", extracting: "Extracting backup", restoring: "Restoring workspace files", publishing: "Publishing restored workspace", finalizing: "Finishing", complete: "Completed", completed: "Completed", failed: "Failed", interrupted: "Interrupted" };
@@ -465,7 +497,10 @@ export function WorkspaceManagementPage(props: WorkspaceManagementPageProps) {
     const action = () => {
       if (props.request.mode === "create") { selectEditor(null); setTab("workspaces"); }
       else if (props.request.mode === "backups") setTab("backups");
-      else if (target && target.id !== editingId || !initialized.current && !dirty) { selectEditor(target ?? current ?? null); setTab("workspaces"); }
+      else {
+        if (target && target.id !== editingId || !initialized.current && !dirty) selectEditor(target ?? current ?? null);
+        setTab("workspaces");
+      }
       initialized.current = true;
     };
     const replacesDraft = props.request.mode === "create" || props.request.mode === "manage" && !!target && target.id !== editingId;

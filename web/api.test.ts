@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { addProfileCookies, extractSessionTokenInput, fetchAppMode, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile } from "./api.ts";
+import { deleteProfiles } from "./api.ts";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; setStandaloneSessionToken(null); });
 test("dashboard API reports an HTML/version mismatch instead of a JSON SyntaxError", async () => {
@@ -21,9 +22,26 @@ test("dashboard profile roster rejects malformed JSON shape explicitly", async (
     globalThis.fetch = (async () => Response.json({ ok: true })) as unknown as typeof fetch;
     await expect(fetchProfiles()).rejects.toThrow("no profile roster");
 });
+test("profile actions never report success on an empty, incomplete or contradictory acknowledgment", async () => {
+    for (const response of [new Response(null, { status: 503 }), Response.json({}), Response.json({ ok: true }, { status: 500 })]) {
+        globalThis.fetch = (async () => response.clone()) as unknown as typeof fetch;
+        await expect(openProfile("p1")).rejects.toThrow();
+        await expect(deleteProfiles(["p1"])).rejects.toThrow();
+    }
+    for (const result of [{ deleted: 2 }, { deleted: 1, locked: ["p1"] }, { deleted: 0, failed: ["unknown"] }]) {
+        globalThis.fetch = (async () => Response.json({ ok: true, ...result })) as unknown as typeof fetch;
+        await expect(deleteProfiles(["p1"])).rejects.toThrow();
+    }
+    globalThis.fetch = (async () => Response.json({ ok: true, deleted: 0, locked: [] })) as unknown as typeof fetch;
+    expect(await deleteProfiles(["p1"])).toMatchObject({ ok: true, deleted: 0 });
+});
 test("profile export reports the server error", async () => {
     globalThis.fetch = (async () => Response.json({ ok: false, error: "Cloud profile could not be downloaded" }, { status: 502 })) as unknown as typeof fetch;
     await expect(exportProfiles(["profile1"], "txt")).rejects.toThrow("Cloud profile could not be downloaded");
+});
+test("profile export rejects an HTML fallback before creating a download", async () => {
+    globalThis.fetch = (async () => new Response("<html>Dashboard</html>", { headers: { "Content-Type": "text/html" } })) as unknown as typeof fetch;
+    await expect(exportProfiles(["p1"], "csv")).rejects.toThrow("did not return an export file");
 });
 test("profile export reads split progress records and downloads the exact file bytes", async () => {
     const bytes = new Uint8Array([0, 1, 127, 128, 255]);
@@ -84,7 +102,24 @@ test("profile export rejects streamed errors and incomplete files", async () => 
         await expect(exportProfiles(["p1", "p2"], "txt")).rejects.toThrow(body.includes('"error"') ? "Cloud export failed" : "Export interrupted");
     }
 });
-test("dashboard roster reads local groups and defaults missing optional metadata", async()=>{globalThis.fetch=(async()=>Response.json({profiles:[{id:"p1"}],groups:["Empty group"]})) as unknown as typeof fetch;const roster=await fetchProfiles();expect(roster.profiles[0]).toMatchObject({id:"p1"});expect(roster.groups).toEqual(["Empty group"]);globalThis.fetch=(async()=>Response.json({profiles:[{id:"legacy"}]})) as unknown as typeof fetch;expect((await fetchProfiles()).groups).toEqual([]);});
+test("legacy roster entries support searching, grouping and opening the tag panel", async () => {
+    globalThis.fetch = (async () => Response.json({ profiles: [{ id: "p1" }], groups: ["Empty group"] })) as unknown as typeof fetch;
+    const roster = await fetchProfiles();
+    expect(roster.profiles[0]).toMatchObject({ id: "p1", name: "", group: "", tags: [] });
+    expect(roster.groups).toEqual(["Empty group"]);
+    globalThis.fetch = (async () => Response.json({ profiles: [{ id: "legacy" }] })) as unknown as typeof fetch;
+    expect((await fetchProfiles()).groups).toEqual([]);
+});
+test("an invalid roster is rejected before it reaches the workbench", async () => {
+    for (const data of [
+        { profiles: [{ id: "one", tags: "tag" }] },
+        { profiles: [{ id: "one" }, { id: "one" }] },
+        { profiles: [], folders: [null] },
+    ]) {
+        globalThis.fetch = (async () => Response.json(data)) as unknown as typeof fetch;
+        await expect(fetchProfiles()).rejects.toThrow("invalid roster");
+    }
+});
 test("dashboard adds cookies to selected profiles through a same-origin JSON request", async () => {
     let input: RequestInfo | URL | undefined;
     let init: RequestInit | undefined;

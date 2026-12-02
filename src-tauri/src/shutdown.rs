@@ -147,6 +147,9 @@ fn finish_after_cleanup(
     sidecar: SidecarSupervisor,
     action: CleanupAction,
 ) {
+    if let Some(sync) = app.try_state::<Arc<crate::win32_sync::SyncController>>() {
+        let _ = sync.emergency_stop("app_exit");
+    }
     let _ = window.hide();
     tauri::async_runtime::spawn(async move {
         match graceful_sidecar_cleanup(&sidecar).await {
@@ -199,6 +202,9 @@ pub fn restart_workspace(
     }
     let workspace = workspace.inner().clone();
     let sidecar = sidecar.inner().clone();
+    if let Some(sync) = app.try_state::<Arc<crate::win32_sync::SyncController>>() {
+        let _ = sync.emergency_stop("workspace_restart");
+    }
     let _ = window.hide();
     tauri::async_runtime::spawn(async move {
         match graceful_sidecar_cleanup(&sidecar).await {

@@ -5,11 +5,14 @@
  * (see store.ts) is the registry; the files live on disk here.
  */
 
-import { join, resolve } from "node:path";
-import { existsSync, readdirSync, statSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { extractZipTo, parseArchive } from "./unzip.ts";
 
 export const DEFAULT_EXTENSIONS_ROOT = "extensions";
+const MAX_EXTENSION_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const EXTENSION_DOWNLOAD_TIMEOUT_MS = 30_000;
 
 const EXTENSION_ID = /^[a-p]{32}$/;
 const WEB_STORE_DOWNLOAD_URL = "https://clients2.google.com/service/update2/crx";
@@ -103,27 +106,52 @@ export async function installExtension(
   fallbackName: string,
   root = DEFAULT_EXTENSIONS_ROOT,
 ): Promise<InstalledExtension> {
-  const dest = resolve(root, id); // absolute, so --load-extension works from any cwd
+  if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
+    throw new Error("invalid extension id");
+  }
+  const baseRoot = resolve(root);
+  const dest = resolve(baseRoot, id); // absolute, so --load-extension works from any cwd
   const archive = parseArchive(bytes);
-  rmSync(dest, { recursive: true, force: true }); // clean any partial prior attempt
+  mkdirSync(baseRoot, { recursive: true });
+  const suffix = randomBytes(6).toString("hex");
+  const staging = resolve(baseRoot, `.staging-${id}-${suffix}`);
+  const backup = resolve(baseRoot, `.backup-${id}-${suffix}`);
   try {
-    await extractZipTo(archive.zip, dest);
-    const loadDir = findManifestDir(dest);
-    if (!loadDir) throw new Error("no manifest.json found in the uploaded extension");
+    await extractZipTo(archive.zip, staging);
+    const stagedLoadDir = findManifestDir(staging);
+    if (!stagedLoadDir) throw new Error("no manifest.json found in the uploaded extension");
     if (archive.manifestKey) {
-      const manifestPath = join(loadDir, "manifest.json");
+      const manifestPath = join(stagedLoadDir, "manifest.json");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       manifest.key = archive.manifestKey;
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
     }
+    const name = readManifestName(stagedLoadDir, fallbackName);
+    const relLoadDir = relative(staging, stagedLoadDir);
+    const loadDir = relLoadDir ? join(dest, relLoadDir) : dest;
+    let movedExisting = false;
+    if (existsSync(dest)) {
+      renameSync(dest, backup);
+      movedExisting = true;
+    }
+    try {
+      renameSync(staging, dest);
+    } catch (swapError) {
+      if (movedExisting && !existsSync(dest) && existsSync(backup)) {
+        try { renameSync(backup, dest); } catch {}
+      }
+      throw swapError;
+    }
+    if (movedExisting) {
+      rmSync(backup, { recursive: true, force: true });
+    }
     return {
       loadDir,
-      name: readManifestName(loadDir, fallbackName),
+      name,
       ...(archive.extensionId ? { extensionId: archive.extensionId } : {}),
     };
-  } catch (error) {
-    rmSync(dest, { recursive: true, force: true });
-    throw error;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -134,9 +162,19 @@ export async function installWebStoreExtension(
   fetcher: ExtensionFetch = fetch,
 ): Promise<InstalledExtension & { id: string }> {
   const id = parseWebStoreExtensionId(source);
-  const response = await fetcher(webStoreDownloadUrl(id), { redirect: "follow" });
+  const response = await fetcher(webStoreDownloadUrl(id), {
+    redirect: "follow",
+    signal: AbortSignal.timeout(EXTENSION_DOWNLOAD_TIMEOUT_MS),
+  });
   if (!response.ok) throw new Error(`Chrome Web Store download failed (${response.status})`);
+  const declaredLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_EXTENSION_DOWNLOAD_BYTES) {
+    throw new Error("Chrome Web Store extension download exceeds 100 MiB size limit");
+  }
   const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_EXTENSION_DOWNLOAD_BYTES) {
+    throw new Error("Chrome Web Store extension download exceeds 100 MiB size limit");
+  }
   const archive = parseArchive(bytes);
   if (!archive.extensionId) throw new Error("Chrome Web Store returned an unsigned extension archive");
   if (archive.extensionId !== id) throw new Error("downloaded extension identity does not match the requested Chrome Web Store ID");

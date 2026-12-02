@@ -271,7 +271,7 @@ export async function startFirefoxOwner(
   const ready = readReady(child, input.timeoutMs);
   child.stdin.on("error", () => {});
   child.stdin.end(JSON.stringify({ version: PLAYWRIGHT_PROTOCOL_VERSION, ...input, owner: reservation }));
-  let owner: FirefoxOwner;
+  let owner: FirefoxOwner | undefined;
   try {
     const result = await ready;
     if (result.endpoint !== reservation.endpoint || result.generation !== reservation.generation || result.pid !== child.pid) {
@@ -281,7 +281,13 @@ export async function startFirefoxOwner(
     firefoxEndpoint(owner);
     await callbacks.onReady?.(owner);
   } catch (error) {
-    child.kill();
+    if (owner) {
+      forgetFirefoxOwner(owner);
+      if (owner.browserPid > 0) {
+        try { process.kill(owner.browserPid); } catch { }
+      }
+    }
+    try { child.kill(); } catch { }
     throw error;
   }
   child.unref();
@@ -346,6 +352,9 @@ export async function callFirefoxOwner<T>(
 }
 
 export async function closeFirefoxOwner(owner: FirefoxOwner, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<void> {
-  await callFirefoxOwner(owner, "close", {}, options);
-  forgetFirefoxOwner(owner);
+  try {
+    await callFirefoxOwner(owner, "close", {}, options);
+  } finally {
+    forgetFirefoxOwner(owner);
+  }
 }

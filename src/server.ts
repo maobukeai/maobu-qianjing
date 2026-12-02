@@ -176,7 +176,10 @@ export async function handleRequest(req: Request, launcher: Launcher, store: Pro
             return fail(`no such profile: ${userId}`);
         try {
             const launchArgs = parseLaunchArgs(searchParams.get("launch_args"));
-            const { ws, port } = await launcher.start(userId, launchArgs);
+            const headless = searchParams.get("headless") === "1" || searchParams.get("headless") === "true";
+            const { ws, port } = headless
+                ? await launcher.start(userId, launchArgs, { headless: true })
+                : await launcher.start(userId, launchArgs);
             if (isFirefoxEngine(store.getLaunch(userId)) || ws.startsWith("firefox://"))
                 return ok(firefoxPublicFields());
             return ok({

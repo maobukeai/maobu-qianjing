@@ -5,7 +5,7 @@ import { getIntegrationInfo } from "../agent/integration-info.ts";
 import type { LocalProxyDiscoveryReport } from "../src/network-diagnostics.ts";
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { globalThis.fetch = originalFetch; api.resetSharedSettingsCache(); });
 function response(value: unknown, status = 200) { globalThis.fetch = (async () => Response.json(value, { status })) as unknown as typeof fetch; }
 
 test("settings calls send same-origin credentials and the local request header", async () => {
@@ -171,4 +171,41 @@ test("fetchSettingsShared reuses an in-flight or just-resolved read without issu
   const cached = await api.fetchSettingsShared();
   expect(calls).toBe(1);
   expect(cached).toEqual(first);
+});
+
+test("leaving one settings card does not cancel the shared read for its siblings", async () => {
+  let reads = 0;
+  let finish!: (value: Response) => void;
+  globalThis.fetch = (async () => {
+    reads++;
+    return new Promise<Response>(resolve => { finish = resolve; });
+  }) as unknown as typeof fetch;
+  const first = new AbortController();
+  const leaving = api.fetchSettingsShared(first.signal);
+  const staying = api.fetchSettingsShared();
+  first.abort();
+  await expect(leaving).rejects.toThrow();
+  finish(Response.json({ ok: true, settings: defaultAppSettings() }));
+  expect((await staying).updates.channel).toBe("stable");
+  expect(reads).toBe(1);
+});
+
+test("a late settings read cannot overwrite a successful save or feed stale values to sibling cards", async () => {
+  let finish!: (value: Response) => void;
+  let reads = 0;
+  const initial = defaultAppSettings();
+  const updated = { ...initial, updates: { ...initial.updates, channel: "beta" } };
+  globalThis.fetch = (async (_input, init) => {
+    if (init?.method === "PATCH") return Response.json({ ok: true, settings: updated });
+    if (++reads === 1) return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ ok: true, settings: updated });
+  }) as typeof fetch;
+  const first = api.fetchSettings();
+  const sibling = api.fetchSettingsShared();
+  await api.patchSettings({ updates: { channel: "beta" } });
+  finish(Response.json({ ok: true, settings: initial }));
+  expect((await first).updates.channel).toBe("beta");
+  expect((await sibling).updates.channel).toBe("beta");
+  expect((await api.fetchSettingsShared()).updates.channel).toBe("beta");
+  expect(reads).toBe(2);
 });

@@ -43,6 +43,7 @@ import {
 } from "./fingerprint.ts";
 export { isMobileUserAgent } from "./fingerprint.ts";
 import { startProxyRelay, type ProxyRelay } from "./proxy-relay.ts";
+import { proxyHostPort } from "./proxy.ts";
 import type { SearchProviderBootstrapOptions, SearchProviderSetupResult } from "./search-provider.ts";
 import { assertSafeProfileId } from "./profile-id.ts";
 import { dpapiKeysReadable, localStateDpapiKey } from "./dpapi.ts";
@@ -593,6 +594,7 @@ export class Launcher {
   private baseArgs: string[];
   private windowWidthScale: number;
   private windowHeightScale: number;
+  private realSpawn: boolean;
   private spawnFn: SpawnFn;
   private fetchFn: FetchFn;
   private ensureCookiesFn: CookieEnsurer;
@@ -720,6 +722,7 @@ export class Launcher {
     this.windowHeightScale = Math.min(1.0, Math.max(0.2, opts.windowHeightScale ?? DEFAULT_WINDOW_HEIGHT_SCALE));
     // Wrapped in an arrow so the helper's diagnostics reach THIS launcher's log
     // (this.log is assigned below; the call happens long after construction).
+    this.realSpawn = !opts.spawn;
     this.spawnFn = opts.spawn
       ?? (SESSION_LAUNCH ? (binary, args) => sessionLaunchSpawn(binary, args, (m) => this.log(m)) : defaultSpawn);
     // Bound the real CDP probe: this fetch backs active() and waitForCdp(), both hitting the
@@ -1032,6 +1035,7 @@ export class Launcher {
       windowScale: [this.windowWidthScale, this.windowHeightScale],
       ua: profile.ua,
       platform: profile.platform,
+      ...(profile.platformOs ? { platformOs: profile.platformOs } : {}),
       proxy: profile.proxy,
       ...(profile.proxy ? { proxyWebRtcPolicy: webRtcPolicy(profile) } : { webRtcPolicy: webRtcPolicy(profile) }),
       timezone: profile.timezone,
@@ -1220,8 +1224,11 @@ export class Launcher {
     const missingExtensionIds: string[] = [];
     for (const id of profile.extensions ?? []) {
       const extension = this.store.getExtension(id);
-      if (extension) extDirs.push(extension.loadDir);
-      else missingExtensionIds.push(id);
+      if (!extension || extension.loadDir.includes(",") || (this.realSpawn && !existsSync(extension.loadDir))) {
+        missingExtensionIds.push(id);
+      } else {
+        extDirs.push(extension.loadDir);
+      }
     }
     if (missingExtensionIds.length) {
       const plural = missingExtensionIds.length > 1;
@@ -1606,8 +1613,8 @@ export class Launcher {
       // A running browser is checked with the identity it was launched with; saved edits wait for its next start.
       const checked = launchedProfile(profile, this.store.getLaunch(profileId));
       this.assertHostCompatibility(checked);
-      if (profile.engine === "firefox" && chromeArgs.length) throw new BrowserLaunchError("preflight", "firefox_arguments");
-      approvedBinarySha256 = this.approvedBinarySha256(binaryKind(profile));
+      if (checked.engine === "firefox" && chromeArgs.length) throw new BrowserLaunchError("preflight", "firefox_arguments");
+      approvedBinarySha256 = this.approvedBinarySha256(binaryKind(checked));
     } catch (error) {
       return await this.rejectUnsafeExistingLaunch(profileId, "host/persona verification", error);
     }
@@ -2429,7 +2436,7 @@ export class Launcher {
       this.liveReserved.add(port);
       const proxy = launch.relayPort
         ? { server: `http://127.0.0.1:${launch.relayPort}` }
-        : profile.proxy ? { server: `${profile.proxy.type}://${profile.proxy.host}:${profile.proxy.port}` } : undefined;
+        : profile.proxy ? { server: `${profile.proxy.type}://${proxyHostPort(profile.proxy)}` } : undefined;
       // The engine shows the label in the native window title and adds the " — " separator itself,
       // so no page script edits document.title.
       const windowLabel = this.skipDefaultWindowLabel
@@ -2525,8 +2532,11 @@ export class Launcher {
         }
         await this.applyPendingCookies(profileId, launch.ws);
       } else {
-        const cookies = profile.cookies.filter(cookieIsCurrent);
-        if (cookies.length) await this.ensureCookiesFn(launch.ws, cookies);
+        const cookies = cookiesForEngine(profile.cookies.filter(cookieIsCurrent), "firefox");
+        if (cookies.length) {
+          const { injected } = await this.ensureCookiesFn(launch.ws, cookies);
+          if (injected && !profile.seeded) this.store.markSeeded(profileId);
+        }
         if (opts.autoNavigate ?? true) {
           const savedTabs = opts.restoreLastSession === false ? [] : bundleTabUrls(this.store.getSessionBundle(profileId) ?? "");
           const home = platformHomeUrl(profile.platform);
@@ -3543,8 +3553,9 @@ export class Launcher {
     let profile = this.store.getProfile(profileId);
     if (!profile) throw new Error(`cannot verify survivor ${profileId}: profile is missing`);
     const snapshot = JSON.stringify(profile);
-    this.assertHostCompatibility(launchedProfile(profile, this.store.getLaunch(profileId)));
-    const approvedBinarySha256 = this.approvedBinarySha256(binaryKind(profile));
+    const checked = launchedProfile(profile, this.store.getLaunch(profileId));
+    this.assertHostCompatibility(checked);
+    const approvedBinarySha256 = this.approvedBinarySha256(binaryKind(checked));
     if (!(await this.active(profileId))) throw new Error(`cannot verify survivor ${profileId}: browser identity/CDP is unavailable`);
 
     const launch = this.store.getLaunch(profileId);
@@ -3591,8 +3602,9 @@ export class Launcher {
       const profile = this.store.getProfile(profileId);
       if (!profile) throw new Error(`cannot verify survivor ${profileId}: profile is missing`);
       const launch = this.store.getLaunch(profileId);
-      this.assertHostCompatibility(launchedProfile(profile, launch));
-      const approvedBinarySha256 = this.approvedBinarySha256(binaryKind(profile));
+      const checked = launchedProfile(profile, launch);
+      this.assertHostCompatibility(checked);
+      const approvedBinarySha256 = this.approvedBinarySha256(binaryKind(checked));
       if (!launch || `${launch.debugPort}:${launch.startedAt}` !== generation) return null;
       this.assertStoredLaunchPersona(profile, launch, approvedBinarySha256);
       if (

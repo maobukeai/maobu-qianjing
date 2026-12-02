@@ -73,6 +73,9 @@ export interface DashboardServerOptions {
 
 export const STANDALONE_SESSION_COOKIE = "maobu_session";
 export const STANDALONE_SESSION_HEADER = "X-Maobu-Session";
+function standaloneSessionCookie(token: string): string {
+    return `${STANDALONE_SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+}
 
 const SPA_SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
@@ -129,6 +132,7 @@ export function isStandaloneRequestAuthorized(req: Request, accessToken: string)
 }
 type AgentSocketData = {
     session: AgentControlSession;
+    locked?: boolean;
 };
 
 function escapeHtml(s: unknown): string {
@@ -215,6 +219,7 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
     const log = opts.log ?? ((m) => console.log(`[aliasmode] ${m}`));
     const admission = opts.lifecycleAdmission ?? new LifecycleAdmissionController(opts.lifecycleAdmissionOptions);
     const lifecycle = { admission };
+    const appLock = opts.appLock;
     try {
         const server = Bun.serve({
             port,
@@ -230,6 +235,9 @@ export function serveAutomationApi(opts: Omit<DashboardServerOptions, "hostname"
                 const health = automationHealthResponse(req, server.requestIP(req)?.address);
                 if (health)
                     return withSecurityHeaders(health, "api");
+                const lockBlocked = checkAppLockGate(appLock, req);
+                if (lockBlocked)
+                    return withSecurityHeaders(lockBlocked, "api");
                 const execute = () => dispatchWithLifecycleAdmission(req, admission, async () => {
                     return handleAutomationRequest(req, opts, lifecycle);
                 });
@@ -297,6 +305,9 @@ export function serveDashboard(opts: DashboardServerOptions) {
     };
     const appLockHome = opts.workspaceHome ?? opts.workspaceManagement?.options.home ?? opts.paths?.root;
     const appLock = opts.appLock ?? (appLockHome ? new AppLockService({ home: appLockHome, emitEvent }) : undefined);
+    if (opts.appLock) {
+        opts.appLock.setEventEmitter(emitEvent);
+    }
     const appSettings = opts.appSettings ?? (opts.paths ? new AppSettingsStore(join(opts.paths.root, "app-settings.json")) : undefined);
     const ownsMetrics = !opts.metricsService;
     const metricsService = opts.metricsService ?? new MetricsService({
@@ -360,9 +371,26 @@ export function serveDashboard(opts: DashboardServerOptions) {
             syncMetricsBridge();
         };
     };
+    const agentSockets = new Set<import("bun").ServerWebSocket<AgentSocketData>>();
+    const unsubAppLock = appLock?.onLock(() => {
+        const notice = JSON.stringify({
+            protocol: AGENT_CONTROL_PROTOCOL,
+            id: 0,
+            ok: false,
+            error: { code: "app_locked", message: "Application is locked." },
+        });
+        for (const ws of [...agentSockets]) {
+            ws.data.locked = true;
+            try { ws.send(notice); } catch { }
+            const cleanup = () => ws.data.session.disconnect();
+            void (management ? management.cleanup(cleanup) : cleanup()).catch(() => {});
+        }
+        eventBus.disconnectAll();
+    });
     const closeEvents = () => {
         if (eventsClosed) return;
         eventsClosed = true;
+        unsubAppLock?.();
         metricsBridgeUnsub?.();
         metricsBridgeUnsub = null;
         eventBus.subscribe = originalEventBusSubscribe;
@@ -408,8 +436,21 @@ export function serveDashboard(opts: DashboardServerOptions) {
         routes: { [internalIndexPath]: index },
         websocket: {
             maxPayloadLength: AGENT_CONTROL_MAX_MESSAGE_BYTES,
+            open(socket) {
+                agentSockets.add(socket);
+            },
             message(socket, message) {
                 const raw = typeof message === "string" ? message : new Uint8Array(message);
+                if (appLock?.isLocked() || socket.data.locked) {
+                    socket.data.locked = true;
+                    let id = 0;
+                    try {
+                        const parsed = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
+                        if (Number.isSafeInteger(parsed.id)) id = parsed.id;
+                    } catch { }
+                    socket.send(JSON.stringify({ protocol: AGENT_CONTROL_PROTOCOL, id, ok: false, error: { code: "app_locked", message: "Application is locked." } }));
+                    return;
+                }
                 const execute = () => socket.data.session.enqueue(raw);
                 void (management ? management.mutation(execute) : execute()).then((response) => {
                     socket.send(JSON.stringify(response));
@@ -420,6 +461,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
                 });
             },
             close(socket) {
+                agentSockets.delete(socket);
                 const cleanup = () => socket.data.session.disconnect();
                 void (management ? management.cleanup(cleanup) : cleanup()).catch((error) => log(`agent cleanup failed: ${error instanceof Error ? error.message : String(error)}`));
             },
@@ -447,7 +489,7 @@ export function serveDashboard(opts: DashboardServerOptions) {
                             status: 302,
                             headers: {
                                 Location: location,
-                                "Set-Cookie": `${STANDALONE_SESSION_COOKIE}=${accessToken}; HttpOnly; SameSite=Strict; Path=/`,
+                                "Set-Cookie": standaloneSessionCookie(accessToken),
                                 "Cache-Control": "no-store",
                             },
                         }), "spa");
@@ -546,6 +588,12 @@ export function serveDashboard(opts: DashboardServerOptions) {
             if (management?.isManagementPath(reqUrl.pathname) && !isLoopbackAddress(server.requestIP(req)?.address))
                 return withSecurityHeaders(Response.json({ ok: false, error: "loopback access only" }, { status: 403 }), "api");
             const response = management ? await management.dispatch(req, execute) : await execute();
+            // A manually restored dashboard also needs its browser session for native download links.
+            if (!dashboardSession && accessToken && pathname === "/ui/api/app-mode" && req.method === "GET"
+                && response.ok && matchesSession(req.headers.get(STANDALONE_SESSION_HEADER), accessToken)) {
+                response.headers.set("Set-Cookie", standaloneSessionCookie(accessToken));
+                response.headers.set("Cache-Control", "no-store");
+            }
             return withSecurityHeaders(response, reqUrl.pathname === "/card" ? "card" : "api");
         },
     });

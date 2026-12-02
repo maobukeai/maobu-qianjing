@@ -1,6 +1,7 @@
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { ALIASMODE_VERSION } from "../version.ts";
+import { plainDirectory, writeWorkspaceJson } from "../workspaces.ts";
 import type { Launcher } from "../launcher.ts";
 import type { ProfileStore } from "../store.ts";
 import type { AppConfigStore } from "../app-config.ts";
@@ -331,8 +332,8 @@ export function writeShellLanguage(paths: StatePaths | undefined, language: stri
   if (!SHELL_LANGUAGE_PATTERN.test(language)) throw new Error(`Invalid language tag: ${language}`);
   const file = shellLanguagePath(paths);
   if (!file) throw new Error("Shell language storage is unavailable");
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify({ language })}\n`, "utf8");
+  plainDirectory(dirname(file), true);
+  writeWorkspaceJson(file, { language });
 }
 
 export function proxyCheckView(result: ProxyCheckResult): ProxyCheckResult {

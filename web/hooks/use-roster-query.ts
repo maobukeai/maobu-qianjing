@@ -132,7 +132,7 @@ export function sortRosterField(
   numbering: ReadonlyMap<string, { value: string }>,
 ): string | number {
   switch (key) {
-    case "no": return Number(numbering.get(p.id)?.value ?? 0);
+    case "no": return (numbering.get(p.id)?.value ?? "").trim();
     case "name": return p.name.toLowerCase();
     case "group": return p.group.toLowerCase();
     case "platform": return (p.platform ?? "").toLowerCase();
@@ -246,8 +246,13 @@ function filterAndSortRoster<T extends RosterPipelineProfile>(options: RosterFil
     if (a.running !== b.running) return a.running ? -1 : 1;
     const left = sortRosterField(a, sort.key, numbering);
     const right = sortRosterField(b, sort.key, numbering);
-    if (left < right) return -sort.dir;
-    if (left > right) return sort.dir;
+    if (sort.key === "no") {
+      const cmp = String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: "base" });
+      if (cmp !== 0) return cmp * sort.dir;
+    } else {
+      if (left < right) return -sort.dir;
+      if (left > right) return sort.dir;
+    }
     return a.id.localeCompare(b.id);
   });
 

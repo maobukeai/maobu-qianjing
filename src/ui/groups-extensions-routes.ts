@@ -19,11 +19,12 @@ export async function handleGroupsAndExtensionsUiRoutes(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json()) as { name?: unknown; parentName?: unknown };
-      const name = String(body.name ?? "").trim();
+      const body = await req.json().catch(() => null);
+      const name = typeof body?.name === "string" ? body.name.trim() : "";
       if (!name) return Response.json({ ok: false, error: "group name required" }, { status: 400 });
       if (name === "all") return Response.json({ ok: false, error: "group name is reserved" }, { status: 400 });
-      const folder = store.createGroup(name, typeof body.parentName === "string" ? body.parentName : null);
+      if (body.parentName != null && typeof body.parentName !== "string") return Response.json({ ok: false, error: "invalid parent folder" }, { status: 400 });
+      const folder = store.createGroup(name, body.parentName ?? null);
       return Response.json({ ok: true, name: folder.name, folder });
     } catch (e) {
       return Response.json({ ok: false, error: msg(e) }, { status: 500 });
@@ -33,9 +34,11 @@ export async function handleGroupsAndExtensionsUiRoutes(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json()) as { from?: unknown; to?: unknown };
-      const from = String(body.from ?? "").trim(), to = String(body.to ?? "").trim();
+      const body = await req.json().catch(() => null);
+      const from = typeof body?.from === "string" ? body.from.trim() : "";
+      const to = typeof body?.to === "string" ? body.to.trim() : "";
       if (!from || !to) return Response.json({ ok: false, error: "from and to group names required" }, { status: 400 });
+      if (to === "all") return Response.json({ ok: false, error: "group name is reserved" }, { status: 400 });
       const source = store.listFolders().find((folder) => folder.name === from);
       const moved = store.renameGroup(from, to);
       const name = source?.parentName ? `${source.parentName}/${to}` : to;
@@ -61,8 +64,8 @@ export async function handleGroupsAndExtensionsUiRoutes(
     const rejected = rejectUntrustedJsonMutation(req);
     if (rejected) return rejected;
     try {
-      const body = (await req.json()) as { name?: unknown };
-      const name = String(body.name ?? "").trim();
+      const body = await req.json().catch(() => null);
+      const name = typeof body?.name === "string" ? body.name.trim() : "";
       if (!name) return Response.json({ ok: false, error: "group name required" }, { status: 400 });
       return Response.json({ ok: true, ungrouped: store.deleteGroup(name) });
     } catch (e) {

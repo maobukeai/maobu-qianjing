@@ -109,7 +109,7 @@ describe("model service protocols", () => {
   test("Anthropic pagination, version and Messages structure preserve only assistant text", async () => {
     const paths: string[] = [];
     const service = new RemoteAssistantService({ transport: async request => {
-      expect(request.headers).toEqual({ "x-api-key": gateway.apiKey, "anthropic-version": "2026-10-21" });
+      expect(request.headers).toEqual({ "x-api-key": gateway.apiKey, "anthropic-version": "2023-06-01" });
       const path = request.url.pathname;
       paths.push(path);
       if (path.endsWith("/models")) {

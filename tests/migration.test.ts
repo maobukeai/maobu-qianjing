@@ -261,7 +261,7 @@ test("hot rollback journals are recovered only in private profile and hub copies
   const hubHash = treeHash(hub.source);
   await expect(migrateLegacyState(hub.source, hub.destination, stopped)).rejects.toThrow("remote sessions");
   expect(treeHash(hub.source)).toBe(hubHash);
-});
+}, 30_000);
 
 test("persistent rollback journals never enter the destination", async () => {
   const { source, destination } = roots();

@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -251,7 +251,7 @@ const ALIAS_TOOLS = [
   {
     name: "aliasmode_browser_status",
     description: "Get the selected browser state, or the state of one profile.",
-    annotations: toolAnnotations("Get 猫步·千境 browser status", { destructive: true }),
+    annotations: toolAnnotations("Get 猫步·千境 browser status", { readOnly: true }),
     inputSchema: {
       type: "object",
       properties: { profileId: PROFILE_ID },
@@ -331,7 +331,7 @@ export async function createAliasModeMcp(options = {}) {
   const runtime = discovered.client;
   const server = new Server(
     { name: "aliasmode", version: VERSION },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: { listChanged: true } } },
   );
   let selectedProfileId;
   let selectedEngine;
@@ -351,9 +351,16 @@ export async function createAliasModeMcp(options = {}) {
   });
   const localToolNames = new Set(localTools.map(tool => tool.name));
 
+  const notifyToolsChanged = (previousEngine) => {
+    if (previousEngine !== selectedEngine && typeof server.sendToolListChanged === "function") {
+      void Promise.resolve(server.sendToolListChanged()).catch(() => {});
+    }
+  };
+
   const selectBrowser = async (profileId, knownStatus) => {
     const status = knownStatus ?? await runtime.call("browser.status", { profileId });
     if (!status.running) throw new Error("open this 猫步·千境 profile before selecting it");
+    const previousEngine = selectedEngine;
     const wasChromium = selectedEngine === "chromium";
     selectedProfileId = undefined;
     selectedEngine = undefined;
@@ -364,12 +371,14 @@ export async function createAliasModeMcp(options = {}) {
       selectedFirefoxTools = firefoxTools(result.tools ?? []);
       selectedProfileId = profileId;
       selectedEngine = "firefox";
+      notifyToolsChanged(previousEngine);
       return safeBrowserResult({ ...status, selected: true });
     }
     if (!status.ws) throw new Error("open this 猫步·千境 profile before selecting it");
     await playwright.attach(status.ws);
     selectedProfileId = profileId;
     selectedEngine = "chromium";
+    notifyToolsChanged(previousEngine);
     return {
       profileId,
       selected: true,
@@ -564,7 +573,16 @@ async function main() {
   await host.server.connect(new StdioServerTransport());
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isEntrypoint = (() => {
+  const argvPath = process.argv[1];
+  if (!argvPath) return false;
+  const targetUrl = pathToFileURL(resolvePath(argvPath)).href;
+  return process.platform === "win32"
+    ? import.meta.url.toLowerCase() === targetUrl.toLowerCase()
+    : import.meta.url === targetUrl;
+})();
+
+if (isEntrypoint) {
   main().catch((error) => {
     console.error(`猫步·千境 MCP could not start: ${safeError(error)}`);
     console.error("Run 猫步·千境 setup again or open the app once.");

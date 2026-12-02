@@ -57,8 +57,14 @@ describe("profile operation timeline", () => {
       nested: {
         ok: true,
         api_key: "PRIVATE_API_KEY",
+        accessToken: "PRIVATE_ACCESS",
+        clientSecret: "PRIVATE_CLIENT",
+        currentPassword: "PRIVATE_CURRENT",
+        twoFa: "PRIVATE_OTP",
         note: "http://u:PRIVATE_URL_PASS@host.test",
       },
+      "bad\u202Eone": "PRIVATE_CONTROL",
+      "bad\u202Etwo": "PRIVATE_CONTROL",
     });
     expect(detail.fields).toEqual(["name", "proxy"]);
     expect(detail.password).toBeUndefined();

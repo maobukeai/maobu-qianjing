@@ -162,7 +162,22 @@ function connectTunnel(
     return;
   }
   const authority = formatAuthority(destination);
+  let settled = false;
+  const connectTimer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    log(`upstream CONNECT timeout for ${authority}`);
+    client.destroy();
+    upSock.destroy();
+  }, 15_000);
+  const clearTimer = () => {
+    if (!settled) {
+      settled = true;
+      clearTimeout(connectTimer);
+    }
+  };
   const upSock = openUpstreamSocket(up, opts, track, () => {
+    if (settled) return;
     const headers = [
       `CONNECT ${authority} HTTP/1.1`,
       `Host: ${authority}`,
@@ -172,26 +187,31 @@ function connectTunnel(
     ];
     upSock.write(headers.join("\r\n"));
   });
-  upSock.on("error", (e) => { log(`upstream CONNECT error for ${authority}: ${e.message}`); client.destroy(); });
-  client.on("error", () => upSock.destroy());
+  upSock.on("error", (e) => { clearTimer(); log(`upstream CONNECT error for ${authority}: ${e.message}`); client.destroy(); });
+  client.on("error", () => { clearTimer(); upSock.destroy(); });
   // In particular, cover a browser abandoning CONNECT before the upstream has
   // replied: the streams are not piped yet, so normal pipe end-propagation does
   // not exist and the upstream socket otherwise survives the client.
-  client.once("close", () => upSock.destroy());
+  client.once("close", () => { clearTimer(); upSock.destroy(); });
   let rbuf = Buffer.alloc(0);
   const onUpData = (chunk: Buffer) => {
     rbuf = Buffer.concat([rbuf, chunk]);
     const end = rbuf.indexOf("\r\n\r\n");
     if (end === -1) {
-      if (rbuf.length > MAX_HEAD) { client.destroy(); upSock.destroy(); }
+      if (rbuf.length > MAX_HEAD) { clearTimer(); client.destroy(); upSock.destroy(); }
       return;
     }
+    clearTimer();
     upSock.removeListener("data", onUpData);
     const status = (rbuf.subarray(0, end).toString("latin1").split("\r\n")[0] ?? "");
-    if (!/\s2\d\d\s/.test(status)) { // not 2xx (e.g. 407) → auth/connect failed
+    if (!/^HTTP\/\d\.\d\s+2\d\d(?:\s|$)/i.test(status)) { // not 2xx (e.g. 407) → auth/connect failed
       log(`upstream refused CONNECT ${authority}: ${status}`);
-      client.destroy();
       upSock.destroy();
+      if (/^HTTP\/\d\.\d\s+\d{3}(?:\s|$)/i.test(status)) {
+        client.end(`${status}\r\n\r\n`);
+      } else {
+        client.destroy();
+      }
       return;
     }
     client.write("HTTP/1.1 200 Connection established\r\n\r\n");
@@ -202,7 +222,7 @@ function connectTunnel(
     client.pipe(upSock);
   };
   upSock.on("data", onUpData);
-  upSock.on("close", () => client.destroy());
+  upSock.on("close", () => { clearTimer(); client.destroy(); });
 }
 
 function parseAuthority(raw: string, defaultPort: number): { host: string; port: number } {
@@ -319,16 +339,31 @@ function plainHttp(
     "",
   ].join("\r\n");
 
+  let settled = false;
+  const connectTimer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    log("upstream HTTP connect timeout");
+    client.destroy();
+    upSock.destroy();
+  }, 15_000);
+  const clearTimer = () => {
+    if (!settled) {
+      settled = true;
+      clearTimeout(connectTimer);
+    }
+  };
   const upSock = openUpstreamSocket(up, opts, track, () => {
+    clearTimer();
     upSock.write(rebuilt);
     if (rest.length) upSock.write(rest);
     upSock.pipe(client);
     client.pipe(upSock);
   });
-  upSock.on("error", (e) => { log(`upstream HTTP error: ${e.message}`); client.destroy(); });
-  client.on("error", () => upSock.destroy());
-  client.once("close", () => upSock.destroy());
-  upSock.on("close", () => client.destroy());
+  upSock.on("error", (e) => { clearTimer(); log(`upstream HTTP error: ${e.message}`); client.destroy(); });
+  client.on("error", () => { clearTimer(); upSock.destroy(); });
+  client.once("close", () => { clearTimer(); upSock.destroy(); });
+  upSock.on("close", () => { clearTimer(); client.destroy(); });
 }
 
 async function plainHttpViaSocks(

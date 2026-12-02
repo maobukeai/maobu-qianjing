@@ -149,7 +149,7 @@ export async function lookupExitLocation(
   try {
     if (proxy) {
       const normalized = normalizeProxySpec(proxy);
-      if (!normalized || normalized.type === "https") return null;
+      if (!normalized) return null;
       relay = await startProxyRelay({
         type: normalized.type,
         host: normalized.host,
