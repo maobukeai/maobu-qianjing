@@ -78,6 +78,9 @@ async function run(scenario: string) {
         if (command === "desktop_close_register") { registered = true; return { sessionId }; }
         if (command === "desktop_close_unregister" || command === "agent_runtime_ready") return;
         if (command === "default_browser_take_pending_urls") return [];
+        if (command === "get_desktop_window_prefs") return { alwaysOnTop: false, closeToTray: false, maximized, trayAvailable: true };
+        if (command === "set_window_always_on_top") return { alwaysOnTop: Boolean(args?.alwaysOnTop), closeToTray: false, maximized, trayAvailable: true };
+        if (command === "set_close_to_tray") return { alwaysOnTop: false, closeToTray: Boolean(args?.closeToTray), maximized, trayAvailable: true };
         if (command === "desktop_close_resolve") {
           assert.equal(args?.sessionId, sessionId);
           assert.equal(args?.requestId, requestId);

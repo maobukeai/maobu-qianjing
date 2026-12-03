@@ -306,8 +306,13 @@ async function checkSecondaryPages(page, t, variant) {
   }
   await openSidebarPage(page, t, "Settings", ".settings-workspace");
   await selectSettingsSection(page, "account");
-  await page.locator(".settings-appearance").waitFor();
-  await checkLayout(page.locator(".settings-appearance"), "Appearance settings");
+  const appearanceCard = page.locator(".settings-appearance").first();
+  await appearanceCard.waitFor();
+  await checkLayout(appearanceCard, "Appearance settings");
+  const desktopWindowCard = page.locator('[data-desktop-window-settings="true"]');
+  if (await desktopWindowCard.isVisible()) {
+    await checkLayout(desktopWindowCard, "Desktop window & scale settings");
+  }
   await page.screenshot({ path: join(output, `settings-appearance-${variant}.png`) });
   const settingsPicker = page.getByRole("combobox", { name: t("Settings sections"), exact: true });
   if (await settingsPicker.isVisible()) {

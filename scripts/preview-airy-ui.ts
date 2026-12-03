@@ -57,7 +57,7 @@ const FRAMELESS_QA_SCRIPT = String.raw`
   const root = document.documentElement;
   const callbacks = new Map(), listeners = new Map();
   let nextCallback = 1, nextEvent = 1, actionCount = 0;
-  let maximized = false, focused = true;
+  let maximized = false, focused = true, alwaysOnTop = false, closeToTray = false;
   let closeSession = null, closeIntent = null, nextCloseRequest = 1;
   const scriptCapability = __UI_QA_SCRIPT_CAPABILITY__;
   const signedFixture = __UI_QA_SIGNED_UPDATE__;
@@ -196,6 +196,19 @@ const FRAMELESS_QA_SCRIPT = String.raw`
       root.setAttribute("data-qa-window-theme", String(args.theme));
       return;
     }
+    if (command === "get_desktop_window_prefs") {
+      return { alwaysOnTop, closeToTray, maximized, trayAvailable: true };
+    }
+    if (command === "set_window_always_on_top") {
+      alwaysOnTop = Boolean(args.alwaysOnTop);
+      root.setAttribute("data-qa-window-always-on-top", String(alwaysOnTop));
+      return { alwaysOnTop, closeToTray, maximized, trayAvailable: true };
+    }
+    if (command === "set_close_to_tray") {
+      closeToTray = Boolean(args.closeToTray);
+      root.setAttribute("data-qa-window-close-to-tray", String(closeToTray));
+      return { alwaysOnTop, closeToTray, maximized, trayAvailable: true };
+    }
     if (command === "system_diagnostic_probe") {
       return {
         platform: "win32",
@@ -206,6 +219,9 @@ const FRAMELESS_QA_SCRIPT = String.raw`
         webview2Version: "130.0.2849.68",
         webview2Channel: "Stable",
         webview2Available: true,
+        logicalCpus: 8,
+        backdropKind: "mica",
+        monitorCount: 1,
       };
     }
     if (command === "window_list_monitors") return [qaMonitor];
