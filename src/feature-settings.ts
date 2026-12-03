@@ -6,6 +6,7 @@ import { AppSettingsStore } from "./app-settings.ts";
 import { AppUpdateService, type UpdateCheckResult } from "./app-updates.ts";
 import { discoverLocalProxies, parseLocalProxyDiscoveryRequest } from "./network-diagnostics.ts";
 import { buildStoredFingerprintReport } from "./fingerprint-report.ts";
+import { analyzeFingerprintFleet, healFingerprintFleet, isFingerprintFleetHealAction } from "./fingerprint-fleet.ts";
 import { FingerprintReviewError, reviewRunningFingerprint } from "./fingerprint-review.ts";
 import { getIntegrationInfo } from "../agent/integration-info.ts";
 import { probeMcpIntegration } from "../agent/integration-probe.ts";
@@ -328,12 +329,29 @@ export async function handleFeatureSettingsRequest(request: Request, store: Prof
       return json({ ok: true, discovery: await (options.discoverLocalProxies ?? discoverLocalProxies)(input) });
     }
     if (path === "/ui/api/settings/fingerprints" && request.method === "GET") {
-      return json({ ok: true, reports: store.listProfiles().map(profile => {
-        const review = buildStoredFingerprintReport(profile, {
-          captureSource: store.getFingerprintSource(profile.id), launch: store.getLaunch(profile.id),
-        });
-        return { ...review.report, running: review.launchRecordPresent };
-      }) });
+      return json({
+        ok: true,
+        reports: store.listProfiles().map(profile => {
+          const review = buildStoredFingerprintReport(profile, {
+            captureSource: store.getFingerprintSource(profile.id), launch: store.getLaunch(profile.id),
+          });
+          return { ...review.report, running: review.launchRecordPresent };
+        }),
+        fleet: analyzeFingerprintFleet(store),
+      });
+    }
+    if (path === "/ui/api/settings/fingerprints/fleet") {
+      if (request.method !== "GET") return json({ ok: false, error: "Method not allowed" }, 405);
+      return json({ ok: true, fleet: analyzeFingerprintFleet(store) });
+    }
+    if (path === "/ui/api/settings/fingerprints/heal") {
+      if (request.method !== "POST") return json({ ok: false, error: "Method not allowed" }, 405);
+      const input = await body(request);
+      if (Object.keys(input).some(key => key !== "action") || !isFingerprintFleetHealAction(input.action)) {
+        return json({ ok: false, error: "Invalid fingerprint fleet heal action" }, 400);
+      }
+      const result = healFingerprintFleet(store, input.action);
+      return json({ ok: true, ...result });
     }
     const measurement = path.match(/^\/ui\/api\/settings\/fingerprints\/([^/]+)\/measure$/);
     if (measurement && request.method === "POST") {

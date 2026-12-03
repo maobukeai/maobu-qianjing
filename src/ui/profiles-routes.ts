@@ -23,8 +23,20 @@ import { isSafeProfileId, PROFILE_ID_ERROR } from "../profile-id.ts";
 import { ProfileNotesValidationError } from "../profile-notes.ts";
 import { ProfileTagsValidationError } from "../profile-tags.ts";
 import { inferLaunchFailureRecoveryKind, recordProfileEvent } from "../profile-timeline.ts";
-import { convertMobilePersonaToDesktop, isMobileUserAgent } from "../fingerprint.ts";
-import { syncFirefoxTimezone } from "../firefox-config.ts";
+import { convertMobilePersonaToDesktop, generateProfileHardware, isMobileUserAgent } from "../fingerprint.ts";
+import { clearStaleFingerprintMeasurement, collectWorkspaceSeeds } from "../fingerprint-fleet.ts";
+import {
+  formatSeedHex,
+  getPersonaArchetype,
+  mintUniqueFingerprintSeed,
+  pickArchetypeCores,
+  pickArchetypeScreen,
+  suggestLocaleForTimezone,
+  synthesizePersonaBlueprint,
+  type PersonaArchetypeSpec,
+  type PersonaBlueprintInput,
+} from "../fingerprint-persona.ts";
+import { firefoxPersonaOs, regenerateFirefoxProfileConfig, syncFirefoxTimezone } from "../firefox-config.ts";
 import {
   applyEdits,
   importOverridesFromForm,
@@ -42,6 +54,97 @@ import {
   singleCookie,
   type UiRuntimeOptions,
 } from "./shared.ts";
+
+interface RegeneratedFingerprintReceipt {
+  id: string;
+  previousSeed: number;
+  fingerprintSeed: number;
+  seedHex: string;
+  platformOs: string;
+  screen: string;
+  locale: string;
+}
+
+async function readOptionalJsonObject(req: Request): Promise<Record<string, unknown>> {
+  const raw = (await req.text()).trim();
+  if (!raw) return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("expected a JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function regenerateProfileFingerprint(
+  store: ProfileStore,
+  profile: Profile,
+  options: { archetype?: PersonaArchetypeSpec; alignLocale?: boolean; takenSeeds: Set<number> },
+): RegeneratedFingerprintReceipt {
+  const previousSeed = profile.fingerprintSeed;
+  options.takenSeeds.add(previousSeed);
+  const nextSeed = mintUniqueFingerprintSeed((candidate) => options.takenSeeds.has(candidate));
+  options.takenSeeds.add(nextSeed);
+
+  const engine = profileEngine(profile);
+  const next: Profile = { ...profile, fingerprintSeed: nextSeed };
+  const archetype = options.archetype;
+
+  if (archetype) {
+    const screen = pickArchetypeScreen(archetype, nextSeed);
+    next.platformOs = archetype.platformOs;
+    next.screenWidth = screen.width;
+    next.screenHeight = screen.height;
+    if (engine === "chromium" && !next.chromiumRuntime) {
+      next.hardware = { cores: pickArchetypeCores(archetype, nextSeed) };
+    }
+  } else if (engine === "chromium" && !next.chromiumRuntime) {
+    next.hardware = generateProfileHardware(nextSeed);
+  }
+
+  if (engine === "firefox") {
+    next.firefox = regenerateFirefoxProfileConfig(nextSeed, next.firefox, {
+      screenWidth: next.screenWidth,
+      screenHeight: next.screenHeight,
+      platformOs: archetype?.platformOs ?? firefoxPersonaOs(next),
+      timezone: next.timezone || undefined,
+    });
+    const ua = next.firefox.config["navigator.userAgent"];
+    if (typeof ua === "string" && ua) next.ua = ua;
+  }
+
+  if (options.alignLocale && next.timezone) {
+    next.locale = suggestLocaleForTimezone(next.timezone);
+  }
+
+  store.withTransaction(() => {
+    store.upsertProfile(next);
+    clearStaleFingerprintMeasurement(store, next.id);
+    recordProfileEvent(store, {
+      profileId: next.id,
+      eventType: "config.updated",
+      status: "ok",
+      actor: "user",
+      summary: "Regenerated fresh device fingerprint.",
+      detail: {
+        previousSeed,
+        fingerprintSeed: nextSeed,
+        ...(archetype ? { archetype: archetype.id } : {}),
+        ...(options.alignLocale ? { alignLocale: true } : {}),
+      },
+    });
+  }, "immediate");
+
+  const saved = store.getProfile(next.id) ?? next;
+  return {
+    id: saved.id,
+    previousSeed,
+    fingerprintSeed: saved.fingerprintSeed,
+    seedHex: formatSeedHex(saved.fingerprintSeed),
+    platformOs: saved.platformOs ?? "",
+    screen: `${saved.screenWidth}x${saved.screenHeight}`,
+    locale: saved.locale ?? "",
+  };
+}
 
 /** Profile CRUD, import/export, cookies, timezone, 2FA, and launch action UI routes. */
 export async function handleProfilesUiRoutes(
@@ -92,9 +195,14 @@ export async function handleProfilesUiRoutes(
     if (rejected) return rejected;
     try {
       const input = (await req.json()) as NewProfileInput;
-      const profile = buildNewProfile(input, (id) => !!store.getProfile(id));
+      const takenSeeds = collectWorkspaceSeeds(store);
+      const profile = buildNewProfile(
+        input,
+        (id) => !!store.getProfile(id) || store.isTrashed(id),
+        (seed) => takenSeeds.has(seed),
+      );
       store.applyGroupExtensionDefaults(profile, null, false);
-      if (profile.proxy) {
+      if (profile.proxy && !profile.timezoneManual) {
         await attachTimezones([profile], options.timezoneFetch, true).catch(() => {});
         syncFirefoxTimezone(profile);
       }
@@ -109,6 +217,55 @@ export async function handleProfilesUiRoutes(
       });
       launcher.prefetchFirefoxFontPacks?.([profile]);
       return Response.json({ ok: true, id: profile.id });
+    } catch (e) {
+      return Response.json({ ok: false, error: msg(e) }, { status: 400 });
+    }
+  }
+
+  if (pathname === "/ui/api/fingerprints/preview" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const input = (await readOptionalJsonObject(req)) as PersonaBlueprintInput;
+      const takenSeeds = collectWorkspaceSeeds(store);
+      const blueprint = synthesizePersonaBlueprint(input, (seed) => takenSeeds.has(seed));
+      return noStoreJson({ ok: true, blueprint });
+    } catch (e) {
+      return Response.json({ ok: false, error: msg(e) }, { status: 400 });
+    }
+  }
+
+  if (pathname === "/ui/api/profiles/regenerate-fingerprint" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const body = await readOptionalJsonObject(req);
+      const rawIds: unknown[] = Array.isArray(body.ids) ? body.ids : [];
+      if (rawIds.length === 0) return Response.json({ ok: false, error: "no profiles selected" }, { status: 400 });
+      if (!rawIds.every(isSafeProfileId)) {
+        return Response.json({ ok: false, error: PROFILE_ID_ERROR }, { status: 400 });
+      }
+      const archetype = body.archetype !== undefined && String(body.archetype).trim() !== ""
+        ? getPersonaArchetype(String(body.archetype).trim())
+        : undefined;
+      const alignLocale = body.alignLocale === true;
+      const takenSeeds = collectWorkspaceSeeds(store);
+      const regenerated: RegeneratedFingerprintReceipt[] = [];
+      const skippedRunning: string[] = [];
+      const missing: string[] = [];
+      for (const id of new Set(rawIds)) {
+        const profile = store.getProfile(id);
+        if (!profile) {
+          missing.push(id);
+          continue;
+        }
+        if (store.getLaunch(id)) {
+          skippedRunning.push(id);
+          continue;
+        }
+        regenerated.push(regenerateProfileFingerprint(store, profile, { archetype, alignLocale, takenSeeds }));
+      }
+      return Response.json({ ok: true, regenerated, skippedRunning, missing });
     } catch (e) {
       return Response.json({ ok: false, error: msg(e) }, { status: 400 });
     }
@@ -815,6 +972,35 @@ export async function handleProfilesUiRoutes(
     } catch (e) {
       const badInput = e instanceof ProfileTagsValidationError || e instanceof ProfileNotesValidationError;
       return Response.json({ ok: false, error: msg(e) }, { status: badInput ? 400 : 500 });
+    }
+  }
+
+  const regenerateFp = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/regenerate-fingerprint$/);
+  if (regenerateFp && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    const decoded = safeDecodeIdParam(regenerateFp[1]!);
+    if (!decoded.ok) return decoded.response;
+    const id = decoded.id;
+    try {
+      const body = await readOptionalJsonObject(req);
+      const archetype = body.archetype !== undefined && String(body.archetype).trim() !== ""
+        ? getPersonaArchetype(String(body.archetype).trim())
+        : undefined;
+      const alignLocale = body.alignLocale === true;
+      const profile = store.getProfile(id);
+      if (!profile) return Response.json({ ok: false, error: "no such profile" }, { status: 404 });
+      if (store.getLaunch(id)) {
+        return Response.json(
+          { ok: false, error: "profile is currently open; close it before regenerating its fingerprint" },
+          { status: 409 },
+        );
+      }
+      const takenSeeds = collectWorkspaceSeeds(store);
+      const receipt = regenerateProfileFingerprint(store, profile, { archetype, alignLocale, takenSeeds });
+      return Response.json({ ok: true, ...receipt });
+    } catch (e) {
+      return Response.json({ ok: false, error: msg(e) }, { status: 400 });
     }
   }
 

@@ -6,6 +6,7 @@ export type FingerprintCheckMessage =
   | { kind: "probe-errors" | "import-matches" | "import-differences"; count: number }
   | { kind: "missing-surfaces"; surfaces: FingerprintSurface[] };
 type System = "windows" | "macos" | "linux";
+export type WebglRendererClass = "hardware" | "apple" | "direct3d" | "software";
 interface ScreenSize { width: number; height: number }
 export type FingerprintCheckEvidence =
   | { kind: "processors"; expected: number | null; actual: number | null; saved: number | null; hostAvailable: number | null }
@@ -13,6 +14,8 @@ export type FingerprintCheckEvidence =
   | { kind: "platform-sources"; ua: System | null; clientHints: System | null; navigator: System | null }
   | { kind: "locale-config"; configured: string | null; detailsOmitted?: true }
   | { kind: "locale"; expected: string | null; actual: string | null; detailsOmitted?: true }
+  | { kind: "geo-locale"; timezone: string | null; locale: string | null; suggestedLocale: string | null; detailsOmitted?: true }
+  | { kind: "webgl-os"; platform: System | null; rendererClass: WebglRendererClass | null }
   | { kind: "screen"; expected: ScreenSize | null; actual: ScreenSize | null }
   | { kind: "timezone"; expected: string | null; actual: string | null };
 export interface PresentableFingerprintCheck {
@@ -34,6 +37,7 @@ function exact(value: Record<string, unknown>, keys: readonly string[]): boolean
 function count(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000; }
 function processor(value: unknown): number | null { return count(value) && value > 0 ? value : null; }
 function system(value: unknown): System | null { return value === "windows" || value === "macos" || value === "linux" ? value : null; }
+function webglClass(value: unknown): WebglRendererClass | null { return value === "hardware" || value === "apple" || value === "direct3d" || value === "software" ? value : null; }
 function screen(value: unknown): ScreenSize | null {
   if (!object(value) || !exact(value, ["width", "height"]) || !count(value.width) || !count(value.height)) return null;
   return { width: value.width, height: value.height };
@@ -102,6 +106,14 @@ export function projectFingerprintEvidence(value: unknown, options: { validTimez
       const expected = locale(value.expected), actual = locale(value.actual);
       return { kind: "locale", expected: expected.tag, actual: actual.tag, ...(expected.omitted || actual.omitted || value.detailsOmitted === true ? { detailsOmitted: true } : {}) };
     }
+    case "geo-locale": {
+      if (!exact(value, ["kind", "timezone", "locale", "suggestedLocale", "detailsOmitted"])) return null;
+      const tz = timezone(value.timezone, options.validTimezone ?? validTimezone);
+      const actual = locale(value.locale), suggested = locale(value.suggestedLocale);
+      return { kind: "geo-locale", timezone: tz, locale: actual.tag, suggestedLocale: suggested.tag, ...(actual.omitted || suggested.omitted || value.detailsOmitted === true ? { detailsOmitted: true } : {}) };
+    }
+    case "webgl-os": return exact(value, ["kind", "platform", "rendererClass"])
+      ? { kind: "webgl-os", platform: system(value.platform), rendererClass: webglClass(value.rendererClass) } : null;
     case "screen": return exact(value, ["kind", "expected", "actual"]) ? { kind: "screen", expected: screen(value.expected), actual: screen(value.actual) } : null;
     case "timezone": return exact(value, ["kind", "expected", "actual"])
       ? { kind: "timezone", expected: timezone(value.expected, options.validTimezone ?? validTimezone), actual: timezone(value.actual, options.validTimezone ?? validTimezone) } : null;
@@ -123,6 +135,7 @@ export function presentFingerprintCheck(check: PresentableFingerprintCheck, t: F
   const unavailable = t("Not available");
   const number = (value: number | null) => value === null ? unavailable : String(value);
   const os = (value: System | null) => value ? t({ windows: "Windows", macos: "macOS", linux: "Linux" }[value]) : unavailable;
+  const gpu = (value: WebglRendererClass | null) => value ? t({ hardware: "Hardware GPU", apple: "Apple GPU", direct3d: "Direct3D GPU", software: "Software renderer" }[value]) : unavailable;
   const dimensions = (value: ScreenSize | null) => value ? `${value.width} × ${value.height}` : unavailable;
   const row = (label: string, value: string) => { view.evidenceRows.push({ label: t(label), value }); };
   switch (evidence.kind) {
@@ -131,9 +144,11 @@ export function presentFingerprintCheck(check: PresentableFingerprintCheck, t: F
     case "platform-sources": row("User agent system", os(evidence.ua)); row("Client Hints system", os(evidence.clientHints)); row("Navigator system", os(evidence.navigator)); break;
     case "locale-config": row("Configured language", evidence.configured ?? unavailable); break;
     case "locale": row("Configured language", evidence.expected ?? unavailable); row("Observed preferred language", evidence.actual ?? unavailable); break;
+    case "geo-locale": row("Configured timezone", evidence.timezone ?? unavailable); row("Configured language", evidence.locale ?? unavailable); row("Suggested regional language", evidence.suggestedLocale ?? unavailable); break;
+    case "webgl-os": row("Target system", os(evidence.platform)); row("Observed WebGL class", gpu(evidence.rendererClass)); break;
     case "screen": row("Configured screen", dimensions(evidence.expected)); row("Observed screen", dimensions(evidence.actual)); break;
     case "timezone": row("Configured timezone", evidence.expected ?? unavailable); row("Observed timezone", evidence.actual ?? unavailable); break;
   }
-  if ((evidence.kind === "locale" || evidence.kind === "locale-config") && evidence.detailsOmitted) view.evidenceNote = t("Locale extensions and variants are omitted from this evidence.");
+  if ((evidence.kind === "locale" || evidence.kind === "locale-config" || evidence.kind === "geo-locale") && evidence.detailsOmitted) view.evidenceNote = t("Locale extensions and variants are omitted from this evidence.");
   return view;
 }

@@ -230,3 +230,61 @@ test("evidence and fallback text omit raw fingerprints, private locale extension
   for (const secret of ["PRIVATE", "fingerprintSeed", "configurationDigest", "launchDigest", "userDataDir", "ws://"]) expect(serialized).not.toContain(secret);
   expect(report.checks.find(item => item.id === "sample_errors")?.detailMessage).toEqual({ kind: "probe-errors", count: 1 });
 });
+
+test("geo_locale_coherence passes for UTC/en-US and regional matches and warns on cross-region mismatch", () => {
+  expect(check(profile({ timezone: "UTC", locale: "en-US" }), "geo_locale_coherence").status).toBe("pass");
+  expect(check(profile({ timezone: "Etc/UTC", locale: "en-US" }), "geo_locale_coherence").status).toBe("pass");
+  expect(check(profile({ timezone: "Asia/Shanghai", locale: "zh-CN" }), "geo_locale_coherence").status).toBe("pass");
+  const mismatch = check(profile({ timezone: "Asia/Tokyo", locale: "ru-RU" }), "geo_locale_coherence");
+  expect(mismatch.status).toBe("warn");
+  expect(mismatch.evidence).toEqual({ kind: "geo-locale", timezone: "Asia/Tokyo", locale: "ru-RU", suggestedLocale: "ja-JP" });
+  expect(check(profile({ timezone: "America/New_York", locale: "zh-CN" }), "geo_locale_coherence").status).toBe("warn");
+});
+
+test("webgl_os_coherence flags software renderers and cross-OS GPU conflicts without echoing raw WebGL strings", () => {
+  const sw = assessFingerprintQuality(
+    profile({ fpObserved: measured({ webglVendor: "PRIVATE_SW_VENDOR", webglRenderer: "ANGLE (Google, SwiftShader Device PRIVATE_SW_TOKEN)" }) }),
+    { now },
+  );
+  const swCheck = sw.checks.find((c) => c.id === "webgl_os_coherence")!;
+  expect(swCheck.status).toBe("warn");
+  expect(swCheck.evidence).toEqual({ kind: "webgl-os", platform: "windows", rendererClass: "software" });
+  expect(JSON.stringify(sw)).not.toContain("PRIVATE_SW");
+  expect(JSON.stringify(sw)).not.toContain("SwiftShader");
+
+  const appleOnWin = assessFingerprintQuality(
+    profile({ platformOs: "windows", fpObserved: measured({ webglVendor: "Apple PRIVATE_V", webglRenderer: "Apple M3 Pro PRIVATE_R" }) }),
+    { now },
+  );
+  const appleCheck = appleOnWin.checks.find((c) => c.id === "webgl_os_coherence")!;
+  expect(appleCheck.status).toBe("fail");
+  expect(appleCheck.evidence).toEqual({ kind: "webgl-os", platform: "windows", rendererClass: "apple" });
+  expect(JSON.stringify(appleOnWin)).not.toContain("PRIVATE_");
+  expect(JSON.stringify(appleOnWin)).not.toContain("Apple M3 Pro");
+
+  const d3dOnMac = assessFingerprintQuality(
+    profile({
+      platformOs: "macos",
+      fpObserved: measured({
+        ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/155.0.0.0",
+        platform: "MacIntel",
+        uaChPlatform: "macOS",
+        webglVendor: "Google Inc. (NVIDIA)",
+        webglRenderer: "ANGLE (NVIDIA, Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      }),
+    }),
+    { now },
+  );
+  const d3dCheck = d3dOnMac.checks.find((c) => c.id === "webgl_os_coherence")!;
+  expect(d3dCheck.status).toBe("fail");
+  expect(d3dCheck.evidence).toEqual({ kind: "webgl-os", platform: "macos", rendererClass: "direct3d" });
+
+  const privateHardware = assessFingerprintQuality(
+    profile({ platformOs: "windows", fpObserved: measured({ webglVendor: "PRIVATE_VENDOR", webglRenderer: "PRIVATE_RENDERER" }) }),
+    { now },
+  );
+  const hwCheck = privateHardware.checks.find((c) => c.id === "webgl_os_coherence")!;
+  expect(hwCheck.status).toBe("pass");
+  expect(hwCheck.evidence).toEqual({ kind: "webgl-os", platform: "windows", rendererClass: "hardware" });
+  expect(JSON.stringify(privateHardware)).not.toContain("PRIVATE_");
+});

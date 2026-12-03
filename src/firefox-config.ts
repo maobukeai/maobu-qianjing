@@ -217,6 +217,50 @@ export function createFirefoxProfileConfig(
   });
 }
 
+/**
+ * Rebuild a Firefox Camoufox identity from a fresh seed so GPU, hardware concurrency,
+ * and per-device surfaces are newly derived instead of inheriting old-seed hardware.
+ */
+export function regenerateFirefoxProfileConfig(
+  seed: number,
+  existing?: FirefoxProfileConfig,
+  overrides?: { screenWidth?: number; screenHeight?: number; platformOs?: PersonaOs; timezone?: string },
+): FirefoxProfileConfig {
+  const prev = existing?.config ?? {};
+  const prevUa = typeof prev["navigator.userAgent"] === "string" ? prev["navigator.userAgent"] : "";
+  const inferredOs: PersonaOs = overrides?.platformOs
+    ?? platformFromUA(prevUa)
+    ?? (prev["navigator.platform"] === "MacIntel"
+      ? "macos"
+      : String(prev["navigator.platform"] ?? "").startsWith("Linux")
+        ? "linux"
+        : "windows");
+  const screenWidth = overrides?.screenWidth
+    ?? (typeof prev["screen.width"] === "number" && Number.isFinite(prev["screen.width"]) ? prev["screen.width"] : 1920);
+  const screenHeight = overrides?.screenHeight
+    ?? (typeof prev["screen.height"] === "number" && Number.isFinite(prev["screen.height"]) ? prev["screen.height"] : 1080);
+  const fresh = createFirefoxProfileConfig(screenWidth, screenHeight, inferredOs, seed);
+  const config: Record<string, JsonValue> = { ...fresh.config };
+  const fallbackThreads = config["navigator.hardwareConcurrency"];
+  if (inferredOs !== "macos") {
+    delete config["navigator.hardwareConcurrency"];
+    fitThreads(config, inferredOs, false, (key) => seedFraction(deterministicSeed(`${seed}:${key}`)));
+    if (config["navigator.hardwareConcurrency"] === undefined && fallbackThreads !== undefined) {
+      config["navigator.hardwareConcurrency"] = fallbackThreads;
+    }
+  }
+  const timezone = overrides?.timezone ?? (typeof prev.timezone === "string" && prev.timezone.trim() ? prev.timezone : undefined);
+  if (timezone) config.timezone = timezone;
+  for (const key of ["locale:language", "locale:region", "locale:script", "locale:all", "navigator.language", "navigator.languages"]) {
+    if (prev[key] !== undefined) config[key] = structuredClone(prev[key]!);
+  }
+  return normalizeFirefoxProfileConfig({
+    version: 1,
+    runtimeVersion: FIREFOX_RUNTIME_VERSION,
+    config,
+  });
+}
+
 /** The usable area's top and the height it leaves out, per system (see fitDesktopPersona). */
 const BASELINE_AVAIL: Record<PersonaOs, { top: number; less: number }> = {
   windows: { top: 0, less: 48 }, macos: { top: 25, less: 76 }, linux: { top: 0, less: 0 },

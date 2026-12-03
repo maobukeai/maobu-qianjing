@@ -14,8 +14,23 @@ import type { Profile, ProfileEngine, ProxySpec } from "./types.ts";
 import { completeProfileFingerprint, createFirefoxProfileConfig, normalizeChromiumRuntime, syncFirefoxTimezone } from "./firefox-config.ts";
 import { chromiumDeviceScale, defaultChromiumRuntime, hostDisplayScale, hostDisplaySize } from "./aliasmode-chromium.ts";
 import { deterministicSeed, generateProfileHardware, hostPlatformOs } from "./fingerprint.ts";
+import {
+  getPersonaArchetype,
+  mintUniqueFingerprintSeed,
+  pickArchetypeCores,
+  pickArchetypeScreen,
+  type PersonaArchetypeId,
+} from "./fingerprint-persona.ts";
+import { normalizeProfileLocale } from "./profile-locale.ts";
 import { normalizeProxySpec } from "./proxy.ts";
-import { parseStrictCustomNo, parseStrictResolution, parsePlatformOs } from "./parse.ts";
+import {
+  parsePlatformOs,
+  parseStrictCores,
+  parseStrictCustomNo,
+  parseStrictResolution,
+  parseStrictSeed,
+  parseStrictTimezone,
+} from "./parse.ts";
 
 export interface NewProfileInput {
   /** Browser identity engine. Omitted means this computer's default engine. */
@@ -41,6 +56,16 @@ export interface NewProfileInput {
   platformOs?: string;
   /** Operator-chosen serial shown in the roster and the browser window title. */
   customNo?: string;
+  /** Explicit fingerprint seed override. */
+  fingerprintSeed?: number;
+  /** Explicit BCP-47 locale override (e.g. "zh-CN", "en-US"). */
+  locale?: string;
+  /** Explicit IANA timezone override (e.g. "Asia/Tokyo"). */
+  timezone?: string;
+  /** Explicit logical processor count override (1..256). */
+  cores?: number;
+  /** Physical device archetype preset. */
+  archetype?: PersonaArchetypeId;
 }
 
 // Realistic desktop resolutions, so each created profile gets a varied screen.
@@ -104,7 +129,11 @@ export function generateId(exists: (id: string) => boolean): string {
   throw new Error("could not generate a unique profile id");
 }
 
-export function buildNewProfile(input: NewProfileInput, exists: (id: string) => boolean): Profile {
+export function buildNewProfile(
+  input: NewProfileInput,
+  exists: (id: string) => boolean,
+  seedExists?: (seed: number) => boolean,
+): Profile {
   const id = generateId(exists);
 
   const proxy: ProxySpec | null = normalizeProxySpec(input.proxy);
@@ -115,14 +144,49 @@ export function buildNewProfile(input: NewProfileInput, exists: (id: string) => 
   const chromiumRuntime = input.chromiumRuntime
     ? normalizeChromiumRuntime(input.chromiumRuntime, engine)
     : engine === "chromium" ? defaultChromiumRuntime() : undefined;
+
+  const hasExplicitSeed = input.fingerprintSeed !== undefined && input.fingerprintSeed !== null && String(input.fingerprintSeed).trim() !== "";
+  const fingerprintSeed = hasExplicitSeed
+    ? parseStrictSeed(input.fingerprintSeed)
+    : seedExists
+      ? mintUniqueFingerprintSeed(seedExists)
+      : deterministicSeed(id);
+
+  const archetype = input.archetype !== undefined && String(input.archetype).trim() !== ""
+    ? getPersonaArchetype(String(input.archetype).trim())
+    : undefined;
+
   const screen = (input.screen || "").trim();
   // A real Firefox reports the display it runs on, and its window then fits that display.
   const display = hostScreenFloor(engine, chromiumRuntime);
-  const selected = screen ? parseStrictResolution(screen) : engine === "firefox" && display ? display : defaultScreen(display);
-  const platformOs = parsePlatformOs(input.platformOs) ?? hostPlatformOs();
-  const firefox = engine === "firefox"
-    ? createFirefoxProfileConfig(selected.width, selected.height, platformOs, deterministicSeed(id))
+  const selected = screen
+    ? parseStrictResolution(screen)
+    : archetype
+      ? pickArchetypeScreen(archetype, fingerprintSeed)
+      : engine === "firefox" && display ? display : defaultScreen(display);
+  const platformOs = parsePlatformOs(input.platformOs) ?? archetype?.platformOs ?? hostPlatformOs();
+
+  const hasExplicitCores = input.cores !== undefined && input.cores !== null && String(input.cores).trim() !== "";
+  const explicitCores = hasExplicitCores ? parseStrictCores(input.cores) : undefined;
+  const hardware = explicitCores !== undefined
+    ? { cores: explicitCores }
+    : engine === "chromium" && !chromiumRuntime
+      ? { cores: archetype ? pickArchetypeCores(archetype, fingerprintSeed) : generateProfileHardware(fingerprintSeed).cores }
+      : undefined;
+
+  const explicitTimezone = input.timezone !== undefined && String(input.timezone).trim() !== ""
+    ? parseStrictTimezone(input.timezone)
     : undefined;
+  const explicitLocale = input.locale !== undefined && String(input.locale).trim() !== ""
+    ? normalizeProfileLocale(input.locale)
+    : undefined;
+
+  const firefox = engine === "firefox"
+    ? createFirefoxProfileConfig(selected.width, selected.height, platformOs, fingerprintSeed)
+    : undefined;
+  if (firefox && explicitTimezone) {
+    firefox.config.timezone = explicitTimezone;
+  }
   const firefoxUa = firefox?.config["navigator.userAgent"];
   const firefoxScreenWidth = firefox?.config["screen.width"];
   const firefoxScreenHeight = firefox?.config["screen.height"];
@@ -132,7 +196,7 @@ export function buildNewProfile(input: NewProfileInput, exists: (id: string) => 
     id,
     engine,
     ...(chromiumRuntime ? { chromiumRuntime } : {}),
-    ...(engine === "chromium" && !chromiumRuntime ? { hardware: generateProfileHardware(deterministicSeed(id)) } : {}),
+    ...(hardware ? { hardware } : {}),
     ...(firefox ? { firefox } : {}),
     accId: "",
     name: (input.name || "").trim() || id, // AdsPower auto-names blank profiles after the id
@@ -151,10 +215,12 @@ export function buildNewProfile(input: NewProfileInput, exists: (id: string) => 
     // happens to run on — a silent identity change on a move between boxes.
     // An explicit operator choice wins; otherwise fall back to the host OS.
     platformOs,
-    timezone: typeof firefoxTimezone === "string" ? firefoxTimezone : Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: explicitTimezone ?? (typeof firefoxTimezone === "string" ? firefoxTimezone : Intl.DateTimeFormat().resolvedOptions().timeZone),
+    ...(explicitTimezone ? { timezoneManual: true } : {}),
+    ...(explicitLocale ? { locale: explicitLocale } : {}),
     screenWidth: typeof firefoxScreenWidth === "number" ? firefoxScreenWidth : selected.width,
     screenHeight: typeof firefoxScreenHeight === "number" ? firefoxScreenHeight : selected.height,
-    fingerprintSeed: deterministicSeed(id),
+    fingerprintSeed,
     cookies: [],
     seeded: false,
   });

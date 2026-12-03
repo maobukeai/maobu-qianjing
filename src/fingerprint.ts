@@ -282,7 +282,7 @@ export function assessFingerprintCoverage(profile: Profile, hostCores = availabl
     timezone: hasTimezone,
     locale: hasLocale,
     storageQuota: engine !== "cloakbrowser" || appliedFlags.some((f) => f.startsWith("--fingerprint-storage-quota=")),
-    hardwareConcurrency: engine === "camoufox" || hasHardware,
+    hardwareConcurrency: engine === "camoufox" || engine === "chromium155" || hasHardware,
     canvasWebglNoise: engine !== "chromium155" || appliedFlags.includes("--fingerprint-noise"),
     webrtcMasking: Boolean(profile.proxy) || engine === "camoufox",
   };

@@ -29,7 +29,7 @@ import { normalizeProfileTags } from "../profile-tags.ts";
 import { normalizeProfileLocale } from "../profile-locale.ts";
 import { proxyHostPort, proxyLegacyString } from "../proxy.ts";
 import { convertMobilePersonaToDesktop, editedProfileHardware, isMobileUserAgent } from "../fingerprint.ts";
-import { firefoxGraphicsRenderer, setFirefoxScreen, syncFirefoxTimezone } from "../firefox-config.ts";
+import { firefoxGraphicsRenderer, firefoxPersonaOs, regenerateFirefoxProfileConfig, setFirefoxScreen, syncFirefoxTimezone } from "../firefox-config.ts";
 import type { ScriptLibrary, ScriptSupervisor } from "../scripts.ts";
 import type { PythonRuntime } from "../python-runtime.ts";
 import type { WorkspaceManagement } from "../workspace-management.ts";
@@ -491,7 +491,21 @@ export function applyEdits(p: Profile, set: Record<string, unknown>): boolean {
     else delete p.timezoneManual;
     syncFirefoxTimezone(p);
   }
-  if ("fingerprintSeed" in set) p.fingerprintSeed = parseStrictSeed(set.fingerprintSeed);
+  if ("fingerprintSeed" in set) {
+    const nextSeed = parseStrictSeed(set.fingerprintSeed);
+    const seedChanged = nextSeed !== p.fingerprintSeed;
+    p.fingerprintSeed = nextSeed;
+    if (seedChanged && profileEngine(p) === "firefox") {
+      p.firefox = regenerateFirefoxProfileConfig(nextSeed, p.firefox, {
+        screenWidth: p.screenWidth,
+        screenHeight: p.screenHeight,
+        platformOs: firefoxPersonaOs(p),
+        timezone: p.timezone || undefined,
+      });
+      const ua = p.firefox.config["navigator.userAgent"];
+      if (typeof ua === "string" && ua) p.ua = ua;
+    }
+  }
   if ("cores" in set) {
     const hardware = editedProfileHardware(p, parseStrictCores(set.cores));
     if (hardware) p.hardware = hardware;

@@ -280,3 +280,29 @@ test.each(["chromium", "firefox"] as const)("new %s profiles preserve every expl
     store.close();
   }
 });
+
+test("buildNewProfile 3-arg CSPRNG minting avoids existing seeds and supports archetype/locale/timezone/cores", () => {
+  const taken = new Set<number>([100, 200, 300]);
+  const a = buildNewProfile(
+    { engine: "chromium", chromiumRuntime: "aliasmode", archetype: "mac-apple-silicon", timezone: "Asia/Tokyo", locale: "ja-JP", cores: 10 },
+    () => false,
+    (seed) => taken.has(seed),
+  );
+  expect(a.platformOs).toBe("macos");
+  expect(a.timezone).toBe("Asia/Tokyo");
+  expect(a.timezoneManual).toBe(true);
+  expect(a.locale).toBe("ja-JP");
+  expect(a.hardware).toEqual({ cores: 10 });
+  expect(taken.has(a.fingerprintSeed)).toBe(false);
+  expect(a.fingerprintSeed).toBeGreaterThanOrEqual(1);
+  expect(a.fingerprintSeed).toBeLessThanOrEqual(0x7fffffff);
+
+  // Explicit fingerprintSeed overrides CSPRNG minting while preserving undefined hardware for aliasmode
+  const explicit = buildNewProfile(
+    { engine: "chromium", chromiumRuntime: "aliasmode", fingerprintSeed: 424242 },
+    () => false,
+    () => false,
+  );
+  expect(explicit.fingerprintSeed).toBe(424242);
+  expect(explicit.hardware).toBeUndefined();
+});

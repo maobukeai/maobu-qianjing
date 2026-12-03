@@ -9,7 +9,23 @@ import type { ObservedFingerprint, Profile } from "./types.ts";
 import type { LaunchInfo } from "./types.ts";
 import { availableParallelism } from "node:os";
 import { fingerprintConfigurationDigest, fingerprintLaunchDigest, parseFingerprintSource, type FingerprintCaptureSource } from "./fingerprint-source.ts";
-import { FINGERPRINT_SURFACES, projectFingerprintEvidence, renderFingerprintMessage, type FingerprintCheckEvidence, type FingerprintCheckMessage, type PresentableFingerprintCheck } from "./fingerprint-check-presentation.ts";
+import { FINGERPRINT_SURFACES, projectFingerprintEvidence, renderFingerprintMessage, type FingerprintCheckEvidence, type FingerprintCheckMessage, type PresentableFingerprintCheck, type WebglRendererClass } from "./fingerprint-check-presentation.ts";
+import { isGeoLocaleCoherent, suggestLocaleForTimezone } from "./fingerprint-persona.ts";
+
+/** Classify a measured WebGL vendor/renderer string into a fixed coarse enum without echoing raw text. */
+export function classifyWebglRenderer(vendor?: string, renderer?: string): WebglRendererClass {
+  const combined = `${vendor ?? ""} ${renderer ?? ""}`;
+  if (/\b(?:swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render|mesa\/?offscreen)\b/i.test(combined)) {
+    return "software";
+  }
+  if (/\b(?:direct3d|d3d11|d3d9)\b/i.test(combined)) {
+    return "direct3d";
+  }
+  if (/\bapple\b/i.test(combined)) {
+    return "apple";
+  }
+  return "hardware";
+}
 
 export type QualityCheckStatus = "pass" | "warn" | "fail" | "unknown";
 export interface QualityCheck extends PresentableFingerprintCheck {}
@@ -114,6 +130,14 @@ export function assessFingerprintQuality(profile: Profile, options: { now?: numb
     !profile.locale ? "No language is saved." : localeValid ? "A valid language tag is saved." : "The language tag is invalid.",
     !localeValid ? "Choose a valid BCP-47 language tag, such as zh-CN or en-US." : undefined,
     evidence({ kind: "locale-config", configured: localeValid ? profile.locale : null }));
+  if (timezoneValid && localeValid && profile.timezone && profile.locale) {
+    const coherent = isGeoLocaleCoherent(profile.timezone, profile.locale);
+    const suggested = suggestLocaleForTimezone(profile.timezone);
+    add("geo_locale_coherence", "Timezone and language coherence", coherent ? "pass" : "warn",
+      coherent ? "The configured timezone and language are regionally coherent." : "The configured language does not match the saved timezone region.",
+      coherent ? undefined : "Align the saved language tag with the timezone region to reduce anti-association risk.",
+      evidence({ kind: "geo-locale", timezone: profile.timezone, locale: profile.locale, suggestedLocale: suggested }));
+  }
   if (profile.ua && isMobileUserAgent(profile.ua)) add("desktop_persona", "Desktop identity", "warn",
     "The saved user agent describes a mobile device, but this profile uses a desktop browser.", "Review the imported identity, explicitly convert it to desktop, then measure again.");
   if (profile.engine === "firefox" && !profile.firefox) add("engine_identity", "Engine identity", "fail",
@@ -177,6 +201,22 @@ export function assessFingerprintQuality(profile: Profile, options: { now?: numb
       !configuredPlatform || !observedPlatform ? "A comparable configured or measured system is missing." : configuredPlatform === observedPlatform ? "The measured system matches the saved system configuration." : "The measured system differs from the saved system configuration.",
       configuredPlatform && observedPlatform && configuredPlatform !== observedPlatform ? "Confirm the runtime settings are applied, check engine or extension overrides, then measure again." : undefined,
       evidence({ kind: "platform", expected: configuredPlatform, actual: observedPlatform }));
+    if (nonempty(observed.webglRenderer) || nonempty(observed.webglVendor)) {
+      const rendererClass = classifyWebglRenderer(observed.webglVendor, observed.webglRenderer);
+      const targetPlatform = observedPlatform ?? configuredPlatform;
+      const isSoftware = rendererClass === "software";
+      const crossOsConflict =
+        (rendererClass === "apple" && (targetPlatform === "windows" || targetPlatform === "linux")) ||
+        (rendererClass === "direct3d" && (targetPlatform === "macos" || targetPlatform === "linux"));
+      const webglStatus: QualityCheckStatus = crossOsConflict ? "fail" : isSoftware ? "warn" : "pass";
+      add("webgl_os_coherence", "WebGL and system coherence", webglStatus,
+        isSoftware ? "The observed WebGL surface uses a software renderer instead of a hardware GPU."
+          : crossOsConflict ? "The observed WebGL graphics class contradicts the target operating system."
+          : "The observed WebGL graphics class is coherent with the target operating system.",
+        isSoftware ? "Enable hardware acceleration or switch to a device profile with a real GPU renderer."
+          : crossOsConflict ? "Use a graphics profile that matches the configured operating system, then measure again." : undefined,
+        evidence({ kind: "webgl-os", platform: targetPlatform, rendererClass }));
+    }
     if (profile.hardware) {
       const hostCores = options.hostCores ?? availableParallelism();
       const expectedCores = configuredProcessorCount(profile, hostCores);
