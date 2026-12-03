@@ -10,8 +10,9 @@ import { DataSaverSettings } from "./data-saver-settings.tsx";
 import { StartPageSettings } from "./start-page-settings.tsx";
 import { presentFingerprintCheck } from "../src/fingerprint-check-presentation.ts";
 import type { LocalProxyDiscoveryRequest, LocalProxyHost } from "../src/network-diagnostics.ts";
-import { checkForUpdate, createSyncFile, discoverProxies, fetchFingerprintReports, fetchIntegrationInfo, fetchLastUpdate, fetchSettings, fetchSyncFiles, importSyncFile, measureFingerprint, patchSettings, previewSyncFile, type AppSettings, type FingerprintReport, type IntegrationInfo, type LocalDiscovery, type SyncFileRecord, type SyncPreview, type UpdateResult } from "./settings-api.ts";
+import { checkForUpdate, createSyncFile, discoverProxies, fetchFingerprintReportsWithFleet, fetchIntegrationInfo, fetchLastUpdate, fetchSettings, fetchSyncFiles, healFingerprintFleet, importSyncFile, measureFingerprint, patchSettings, previewSyncFile, regenerateProfileFingerprint, type AppSettings, type FingerprintFleetSummary, type FingerprintReport, type FleetHealAction, type FleetHealResult, type IntegrationInfo, type LocalDiscovery, type SyncFileRecord, type SyncPreview, type UpdateResult } from "./settings-api.ts";
 import "./settings-center.css";
+import { FingerprintFleetRadar, type FleetHealFeedback } from "./fingerprint-fleet-radar.tsx";
 import { ProxyResources } from "./proxy-resources.tsx";
 import { SignedUpdateCard, type SignedUpdateStartupController } from "./signed-updates.tsx";
 import { BrowserRuntimeSettings } from "./browser-runtime-settings.tsx";
@@ -264,6 +265,36 @@ function FingerprintCheckRow({ check }: { check: FingerprintReport["checks"][num
   </div><span className="feature-badge">{t(view.status)}</span></div>;
 }
 
+function formatFleetHealSummary(
+  result: FleetHealResult,
+  t: (key: string, values?: Record<string, string | number>) => string,
+): FleetHealFeedback {
+  const parts: string[] = [];
+  if (result.reseededCount > 0) parts.push(t("{count} reseeded", { count: result.reseededCount }));
+  if (result.alignedLocaleCount > 0) parts.push(t("{count} locale(s) aligned", { count: result.alignedLocaleCount }));
+  if (result.upgradedEngineCount > 0) parts.push(t("{count} upgraded to Chromium 155", { count: result.upgradedEngineCount }));
+  if (parts.length === 0) {
+    if (result.skippedRunningCount > 0) {
+      return {
+        tone: "info",
+        message: t("No stopped environments were changed ({skipped} running skipped).", { skipped: result.skippedRunningCount }),
+      };
+    }
+    return { tone: "info", message: t("No fleet changes were needed.") };
+  }
+  const summary = parts.join(" · ");
+  if (result.skippedRunningCount > 0) {
+    return {
+      tone: "success",
+      message: t("Fleet healed: {summary} ({skipped} running skipped).", { summary, skipped: result.skippedRunningCount }),
+    };
+  }
+  return {
+    tone: "success",
+    message: t("Fleet healed: {summary}.", { summary }),
+  };
+}
+
 interface FingerprintsPanelProps {
   onEditProfile?: (id: string) => void;
   onInspectProfile?: (id: string) => void;
@@ -271,34 +302,48 @@ interface FingerprintsPanelProps {
   fingerprintRefreshVersion?: number;
 }
 function FingerprintsPanel({ onEditProfile, onInspectProfile, onExplainFingerprint, fingerprintRefreshVersion = 0 }: FingerprintsPanelProps) {
-  const { t } = useTranslation(); const [reports, setReports] = useState<FingerprintReport[] | null>(null), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(true), [selected, setSelected] = useState("");
+  const { t } = useTranslation(); const [reports, setReports] = useState<FingerprintReport[] | null>(null), [fleet, setFleet] = useState<FingerprintFleetSummary | null>(null), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(true), [selected, setSelected] = useState("");
   const [measuring, setMeasuring] = useState(false);
+  const [healingAction, setHealingAction] = useState<FleetHealAction | null>(null);
+  const [healFeedback, setHealFeedback] = useState<FleetHealFeedback | null>(null);
+  const [confirmRegenerateFor, setConfirmRegenerateFor] = useState<string | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
+  const [regenerateNotice, setRegenerateNotice] = useState<string | null>(null);
   const [attentionOnly, setAttentionOnly] = useState(false);
-  const requests = useRef({ mounted: true, generation: 0, loading: false, measurement: null as symbol | null });
+  const requests = useRef({ mounted: true, generation: 0, loading: false, measurement: null as symbol | null, mutating: false });
   useEffect(() => {
     requests.current.mounted = true;
-    return () => { requests.current.mounted = false; requests.current.generation++; requests.current.loading = false; requests.current.measurement = null; };
+    return () => { requests.current.mounted = false; requests.current.generation++; requests.current.loading = false; requests.current.measurement = null; requests.current.mutating = false; };
   }, []);
   async function load(force = false) {
     const state = requests.current;
-    if (!state.mounted || !force && (state.loading || state.measurement)) return;
+    if (!state.mounted || !force && (state.loading || state.measurement || state.mutating)) return;
     const generation = ++state.generation;
     state.loading = true; setBusy(true); setError(null);
     try {
-      const value = await fetchFingerprintReports();
+      const { reports: value, fleet: nextFleet } = await fetchFingerprintReportsWithFleet();
       if (!state.mounted || state.generation !== generation) return;
-      setReports(value); setSelected(current => current || value[0]?.profileId || "");
+      setReports(value);
+      setFleet(nextFleet ?? null);
+      setSelected(current => current || value[0]?.profileId || "");
     } catch (error) { if (state.mounted && state.generation === generation) setError(message(error)); }
     finally { if (state.mounted && state.generation === generation) { state.loading = false; setBusy(false); } }
   }
   // A save must start a newer read even if an older review is still pending.
   useEffect(() => { void load(true); }, [fingerprintRefreshVersion]);
+  useEffect(() => { setConfirmRegenerateFor(null); setRegenerateNotice(null); }, [selected]);
   const report = reports?.find(item => item.profileId === selected);
   const missingSelected = reports !== null && !!selected && !report;
   const visibleChecks = report?.checks.filter(check => !attentionOnly || check.status !== "pass") ?? [];
+  const profileNames = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of reports ?? []) map.set(item.profileId, item.name || item.profileId);
+    return map;
+  }, [reports]);
+  const interactionLocked = busy || measuring || !!healingAction || regenerating;
   async function measure() {
     const state = requests.current;
-    if (!report || !report.running || !state.mounted || state.loading || state.measurement) return;
+    if (!report || !report.running || !state.mounted || state.loading || state.measurement || state.mutating) return;
     const generation = ++state.generation, measurement = Symbol("measurement"), profileId = report.profileId;
     state.measurement = measurement;
     setMeasuring(true); setError(null);
@@ -306,14 +351,78 @@ function FingerprintsPanel({ onEditProfile, onInspectProfile, onExplainFingerpri
     catch (error) { if (state.mounted && state.generation === generation && state.measurement === measurement) setError(message(error)); }
     finally { if (state.mounted && state.measurement === measurement) { state.measurement = null; setMeasuring(false); } }
   }
+  async function handleHeal(action: FleetHealAction) {
+    const state = requests.current;
+    if (!state.mounted || state.loading || state.measurement || state.mutating) return;
+    const generation = ++state.generation;
+    state.mutating = true;
+    setHealingAction(action);
+    setHealFeedback(null);
+    setError(null);
+    try {
+      const result = await healFingerprintFleet(action);
+      if (!state.mounted || state.generation !== generation) return;
+      setFleet(result.fleet);
+      setHealFeedback(formatFleetHealSummary(result, t));
+      state.mutating = false;
+      setHealingAction(null);
+      await load(true);
+    } catch (error) {
+      if (state.mounted && state.generation === generation) {
+        setHealFeedback({ tone: "error", message: message(error) });
+      }
+    } finally {
+      if (state.mounted && state.mutating) {
+        state.mutating = false;
+        setHealingAction(null);
+      }
+    }
+  }
+  async function handleRegenerateSelected() {
+    const state = requests.current;
+    if (!report || report.running || !state.mounted || state.loading || state.measurement || state.mutating) return;
+    const generation = ++state.generation;
+    const profileId = report.profileId;
+    state.mutating = true;
+    setRegenerating(true);
+    setConfirmRegenerateFor(null);
+    setRegenerateNotice(null);
+    setError(null);
+    try {
+      const result = await regenerateProfileFingerprint(profileId);
+      if (!state.mounted || state.generation !== generation) return;
+      setRegenerateNotice(t("Fresh device fingerprint generated (#{seedHex}).", { seedHex: result.seedHex }));
+      state.mutating = false;
+      setRegenerating(false);
+      await load(true);
+    } catch (error) {
+      if (state.mounted && state.generation === generation) setError(message(error));
+    } finally {
+      if (state.mounted && state.mutating) {
+        state.mutating = false;
+        setRegenerating(false);
+      }
+    }
+  }
   function actOnReport(action?: (report: FingerprintReport) => void) {
-    if (!report || !action || requests.current.loading || requests.current.measurement || !requests.current.mounted) return;
+    if (!report || !action || requests.current.loading || requests.current.measurement || requests.current.mutating || !requests.current.mounted) return;
     try { action(report); } catch (error) { setError(message(error)); }
   }
   const counts = { issues: 0, review: 0, unmeasured: 0, consistent: 0 }; for (const item of reports ?? []) counts[item.status]++;
   const labels = { issues: "Needs attention", review: "Review suggested", unmeasured: "Not measured", consistent: "Consistent" };
   return <div className="feature-panel"><h2 className="sr-only">{t("Fingerprint quality")}</h2>
     <Alert error={error} />
+    {fleet && (
+      <FingerprintFleetRadar
+        fleet={fleet}
+        busy={interactionLocked}
+        healingAction={healingAction}
+        healFeedback={healFeedback}
+        profileNames={profileNames}
+        onHeal={(action) => void handleHeal(action)}
+        onSelectProfile={(profileId) => setSelected(profileId)}
+      />
+    )}
     <div className="quality-overview">{Object.entries(labels).map(([key, label]) => <div className={`quality-stat ${key}`} key={key}><span>{t(label)}</span><strong>{reports ? counts[key as keyof typeof counts] : "—"}</strong></div>)}</div>
     <section className="feature-card">
       <div className="feature-card-title">
@@ -324,18 +433,47 @@ function FingerprintsPanel({ onEditProfile, onInspectProfile, onExplainFingerpri
           </div>
           <p>{t("This review does not open browsers or send profile data to a third party.")}</p>
         </div>
-        <button className="btn" type="button" disabled={busy || measuring} onClick={() => void load()}>{t(busy ? "Checking…" : "Run review")}</button>
+        <button className="btn" type="button" disabled={interactionLocked} onClick={() => void load()}>{t(busy ? "Checking…" : "Run review")}</button>
       </div>
       <div className="feature-card-body">
-        {busy && !reports ? <Loading /> : reports?.length === 0 && !selected ? <p className="feature-empty">{t("Create a profile to inspect its fingerprint configuration.")}</p> : reports && <><label className="fld"><span>{t("Profile")}</span><select value={selected} disabled={busy || measuring} onChange={event => setSelected(event.target.value)}>{missingSelected && <option value={selected} disabled>{t("Selected profile unavailable")}</option>}{reports.map(item => <option key={item.profileId} value={item.profileId}>{item.name || item.profileId} · {t(labels[item.status])}</option>)}</select></label>
+        {busy && !reports ? <Loading /> : reports?.length === 0 && !selected ? <p className="feature-empty">{t("Create a profile to inspect its fingerprint configuration.")}</p> : reports && <><label className="fld"><span>{t("Profile")}</span><select value={selected} disabled={interactionLocked} onChange={event => setSelected(event.target.value)}>{missingSelected && <option value={selected} disabled>{t("Selected profile unavailable")}</option>}{reports.map(item => <option key={item.profileId} value={item.profileId}>{item.name || item.profileId} · {t(labels[item.status])}</option>)}</select></label>
           {(onEditProfile || onInspectProfile || onExplainFingerprint) && <div className="feature-actions">
-            {onInspectProfile && <button type="button" className="btn" disabled={busy || measuring || !report} onClick={() => actOnReport(item => onInspectProfile(item.profileId))}>{t("Inspect network & fingerprint")}</button>}
-            {onEditProfile && <button type="button" className="btn" disabled={busy || measuring || !report} aria-label={report ? t("Edit {profile}", { profile: report.name || report.profileId }) : undefined} onClick={() => actOnReport(item => onEditProfile(item.profileId))}>{t("Edit profile configuration")}</button>}
-            {onExplainFingerprint && <button type="button" className="btn" disabled={busy || measuring || !report} onClick={() => actOnReport(onExplainFingerprint)}>{t("Draft AI explanation")}</button>}
+            {onInspectProfile && <button type="button" className="btn" disabled={interactionLocked || !report} onClick={() => actOnReport(item => onInspectProfile(item.profileId))}>{t("Inspect network & fingerprint")}</button>}
+            {onEditProfile && <button type="button" className="btn" disabled={interactionLocked || !report} aria-label={report ? t("Edit {profile}", { profile: report.name || report.profileId }) : undefined} onClick={() => actOnReport(item => onEditProfile(item.profileId))}>{t("Edit profile configuration")}</button>}
+            {onExplainFingerprint && <button type="button" className="btn" disabled={interactionLocked || !report} onClick={() => actOnReport(onExplainFingerprint)}>{t("Draft AI explanation")}</button>}
           </div>}
           {missingSelected && <Alert error="The selected profile is no longer available. Refresh the review or choose another profile." />}
           {report && <><div className="feature-result-meta"><span className={`feature-badge ${report.status === "consistent" ? "positive" : ""}`}>{t(labels[report.status])}</span><span>{report.measuredAt ? `${t("Last measurement")}: ${date(report.measuredAt)}` : t("No runtime measurement yet")}</span></div>
-          <div className="feature-actions"><button className="btn primary" type="button" disabled={busy || measuring || !report.running} aria-busy={measuring} onClick={() => void measure()}>{t(measuring ? "Measuring fingerprint…" : "Measure running browser")}</button><span className="muted">{t(report.running ? "Uses an isolated local probe page in this browser." : "Open this profile, then refresh the review to collect a live measurement.")}</span></div>
+          <div className="feature-actions"><button className="btn primary" type="button" disabled={interactionLocked || !report.running} aria-busy={measuring} onClick={() => void measure()}>{t(measuring ? "Measuring fingerprint…" : "Measure running browser")}</button><span className="muted">{t(report.running ? "Uses an isolated local probe page in this browser." : "Open this profile, then refresh the review to collect a live measurement.")}</span></div>
+          <div className="fp-regenerate-row">
+            {confirmRegenerateFor === report.profileId && !report.running ? (
+              <div className="fp-regenerate-confirm" role="group" aria-label={t("Confirm fingerprint regeneration")}>
+                <button className="btn xs primary" type="button" disabled={interactionLocked} aria-busy={regenerating} onClick={() => void handleRegenerateSelected()}>
+                  {t(regenerating ? "Regenerating…" : "Confirm fresh fingerprint")}
+                </button>
+                <button className="btn xs ghost" type="button" disabled={interactionLocked} onClick={() => setConfirmRegenerateFor(null)}>
+                  {t("Cancel")}
+                </button>
+              </div>
+            ) : (
+              <button
+                className="btn xs"
+                type="button"
+                disabled={interactionLocked || !!report.running}
+                title={report.running ? t("Stop this environment before regenerating its fingerprint.") : undefined}
+                onClick={() => setConfirmRegenerateFor(report.profileId)}
+              >
+                <AppIcon name="fingerprint" className="sm" />
+                <span>{t("Regenerate fingerprint")}</span>
+              </button>
+            )}
+            <span className="muted">
+              {t(report.running
+                ? "Stop this environment before regenerating its fingerprint."
+                : "Mints a fresh zero-collision hardware seed and device fingerprint.")}
+            </span>
+          </div>
+          {regenerateNotice && <p className="fp-regenerate-feedback" role="status">{regenerateNotice}</p>}
           <div className="quality-filter"><label><input type="checkbox" checked={attentionOnly} onChange={event => setAttentionOnly(event.target.checked)} />{t("Only items needing attention")}</label><span>{t("Showing {count} of {total} checks", { count: visibleChecks.length, total: report.checks.length })}</span></div><div className="quality-checks">{visibleChecks.map(check => <FingerprintCheckRow key={check.id} check={check} />)}</div>{!visibleChecks.length && <p className="feature-empty">{t("No items need attention in this stored report.")}</p>}
         </>}</>}
       </div>

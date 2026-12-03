@@ -4,6 +4,7 @@ import { MotionPresence } from "../desktop-motion.tsx";
 import { useTranslation } from "../i18n.tsx";
 import { QuickProfileNotesEditor } from "../inline-profile-editors.tsx";
 import { ProfileTimeline } from "../profile-timeline.tsx";
+import { regenerateProfileFingerprint, type RegenerateFingerprintResult } from "../settings-api.ts";
 import { AppIcon } from "../ui-primitives.tsx";
 import { isWindowControlDesktopAvailable, runWindowAction } from "../window-control-api.ts";
 import { copyPlainText } from "./copy-field.tsx";
@@ -24,6 +25,8 @@ export interface ProfileDetailsPanelProps {
   onEditProxy?: (id: string) => void;
   /** Optional desktop window focus override (defaults to Tauri runWindowAction). */
   onFocusWindow?: (id: string) => void | Promise<void>;
+  /** Optional regenerate fingerprint handler (defaults to calling the local regenerate endpoint). */
+  onRegenerateFingerprint?: (id: string) => void | Promise<RegenerateFingerprintResult | void>;
   /** The parent owns opening focus and returning to the row that opened this panel. */
   headingRef?: Ref<HTMLHeadingElement>;
   id?: string;
@@ -55,6 +58,7 @@ export function ProfileDetailsPanel({
   onRetryLaunch,
   onEditProxy,
   onFocusWindow,
+  onRegenerateFingerprint,
   headingRef,
   id,
 }: ProfileDetailsPanelProps) {
@@ -70,8 +74,13 @@ export function ProfileDetailsPanel({
   const [savedNotesOverride, setSavedNotesOverride] = useState<{ id: string; value: string } | null>(null);
   const [proxyCopied, setProxyCopied] = useState(false);
   const [focusBusy, setFocusBusy] = useState(false);
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [regenFeedback, setRegenFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const copyTimer = useRef<number | null>(null);
+  const activeProfileRef = useRef("");
   const profileId = profile?.id ?? "";
+  activeProfileRef.current = profileId;
   const activeTab = selection?.profileId === profileId ? selection.tab : "overview";
   const tabbableTab = tabFocus?.profileId === profileId ? tabFocus.tab : activeTab;
   const content = useRef<HTMLDivElement>(null);
@@ -82,7 +91,13 @@ export function ProfileDetailsPanel({
     setSavedNotesOverride(null);
     setProxyCopied(false);
     setFocusBusy(false);
+    setConfirmRegenerate(false);
+    setRegenBusy(false);
+    setRegenFeedback(null);
   }, [profileId]);
+  useEffect(() => {
+    if (profile?.running) setConfirmRegenerate(false);
+  }, [profile?.running]);
   useEffect(() => () => {
     if (copyTimer.current !== null && typeof window !== "undefined") window.clearTimeout(copyTimer.current);
   }, []);
@@ -263,6 +278,82 @@ export function ProfileDetailsPanel({
                       <div><dt>{t("Saved cookies")}</dt><dd>{cookies}</dd></div>
                     </dl>
                     {pendingCookies > 0 && <p className="profile-details-note">{t("{count} cookie(s) at next start", { count: pendingCookies })}</p>}
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 12 }}>
+                      {confirmRegenerate && !profile.running ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn xs primary"
+                            disabled={regenBusy}
+                            aria-busy={regenBusy}
+                            onClick={() => {
+                              if (regenBusy || profile.running) return;
+                              const targetId = profile.id;
+                              setRegenBusy(true);
+                              setConfirmRegenerate(false);
+                              setRegenFeedback(null);
+                              const task = onRegenerateFingerprint
+                                ? Promise.resolve(onRegenerateFingerprint(targetId))
+                                : regenerateProfileFingerprint(targetId);
+                              void task
+                                .then((result) => {
+                                  if (activeProfileRef.current !== targetId) return;
+                                  const seedHex = result && typeof result === "object" && typeof result.seedHex === "string" ? result.seedHex : "";
+                                  setRegenFeedback({
+                                    tone: "success",
+                                    message: seedHex
+                                      ? t("Fresh device fingerprint generated (#{seedHex}).", { seedHex })
+                                      : t("Fresh device fingerprint generated."),
+                                  });
+                                })
+                                .catch((error) => {
+                                  if (activeProfileRef.current !== targetId) return;
+                                  setRegenFeedback({
+                                    tone: "error",
+                                    message: error instanceof Error && error.message ? error.message : t("Could not regenerate profile fingerprint"),
+                                  });
+                                })
+                                .finally(() => {
+                                  if (activeProfileRef.current === targetId) setRegenBusy(false);
+                                });
+                            }}
+                          >
+                            {t(regenBusy ? "Regenerating…" : "Confirm fresh fingerprint")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn xs ghost"
+                            disabled={regenBusy}
+                            onClick={() => setConfirmRegenerate(false)}
+                          >
+                            {t("Cancel")}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn xs"
+                          disabled={regenBusy || profile.running}
+                          aria-busy={regenBusy}
+                          title={profile.running ? t("Stop this environment before regenerating its fingerprint.") : undefined}
+                          onClick={() => setConfirmRegenerate(true)}
+                        >
+                          <AppIcon name="fingerprint" className="sm" />
+                          <span>{t(regenBusy ? "Regenerating…" : "Regenerate fingerprint")}</span>
+                        </button>
+                      )}
+                    </div>
+                    {profile.running && (
+                      <p className="profile-details-note">{t("Stop this environment before regenerating its fingerprint.")}</p>
+                    )}
+                    {regenFeedback && (
+                      <p
+                        className={regenFeedback.tone === "error" ? "profile-details-warning" : "profile-details-note"}
+                        role={regenFeedback.tone === "error" ? "alert" : "status"}
+                      >
+                        {regenFeedback.message}
+                      </p>
+                    )}
                   </section>
                   <p className="profile-details-note">{t("Saved settings do not verify the current network or browser fingerprint.")}</p>
                 </div>

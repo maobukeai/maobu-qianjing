@@ -286,3 +286,146 @@ test("runtime verify, install, and download control helpers send expected payloa
   response({ ok: true, count: -1, downloads: [] });
   await expect(api.controlRuntimeDownload("cancel", "aliasmode")).rejects.toThrow("incomplete");
 });
+
+test("fingerprint fleet summary, heal, and single/batch regenerate endpoints validate contracts strictly", async () => {
+  const sampleReport: api.FingerprintReport = {
+    profileId: "p1",
+    name: "Shop Alpha",
+    running: false,
+    status: "review",
+    summary: { pass: 3, warn: 1, fail: 0, unknown: 0 },
+    checks: [{ id: "geo_locale_coherence", label: "Geo-locale coherence", status: "warn", detail: "Timezone and locale diverge." }],
+  };
+  const sampleFleet: api.FingerprintFleetSummary = {
+    score: 82,
+    grade: "A",
+    totalProfiles: 4,
+    uniqueSeeds: 3,
+    seedCollisionCount: 1,
+    geoLocaleMismatchCount: 1,
+    legacyEngineCount: 1,
+    sharedProxySamePlatformCount: 0,
+    unverifiedCount: 2,
+    findings: [
+      {
+        code: "seed_collision",
+        severity: "critical",
+        profileIds: ["p1", "p2"],
+        detail: "2 profiles share the same fingerprint seed.",
+        healAction: "reseed-collisions",
+      },
+      {
+        code: "geo_locale_mismatch",
+        severity: "warning",
+        profileIds: ["p1"],
+        detail: "Locale does not match timezone.",
+        healAction: "align-locales",
+      },
+    ],
+    healable: {
+      reseedCollisions: 1,
+      alignLocales: 1,
+      upgradeChromium155: 1,
+      runningBlocked: 0,
+    },
+  };
+
+  // Legacy response without fleet remains valid and omits fleet
+  response({ ok: true, reports: [sampleReport] });
+  const withoutFleet = await api.fetchFingerprintReportsWithFleet();
+  expect(withoutFleet.reports).toEqual([sampleReport]);
+  expect(withoutFleet.fleet).toBeUndefined();
+
+  // Single-request response with fleet parses both reports and fleet
+  const calls: Array<{ path: string; method?: string; body?: string; settingsHeader: string | null }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const headers = new Headers(init?.headers);
+    calls.push({ path, method: init?.method, body: typeof init?.body === "string" ? init.body : undefined, settingsHeader: headers.get("X-Maobu-Settings") });
+    if (path === "/ui/api/settings/fingerprints") {
+      return Response.json({ ok: true, reports: [sampleReport], fleet: sampleFleet });
+    }
+    if (path === "/ui/api/settings/fingerprints/heal") {
+      return Response.json({
+        ok: true,
+        action: "heal-all",
+        reseededCount: 1,
+        alignedLocaleCount: 1,
+        upgradedEngineCount: 1,
+        skippedRunningCount: 0,
+        fleet: { ...sampleFleet, score: 100, grade: "S+", uniqueSeeds: 4, seedCollisionCount: 0, geoLocaleMismatchCount: 0, legacyEngineCount: 0, findings: [], healable: { reseedCollisions: 0, alignLocales: 0, upgradeChromium155: 0, runningBlocked: 0 } },
+      });
+    }
+    if (path === "/ui/api/profiles/p1/regenerate-fingerprint") {
+      return Response.json({
+        ok: true,
+        id: "p1",
+        previousSeed: 1001,
+        fingerprintSeed: 20491029,
+        seedHex: "0138A6E5",
+        platformOs: "windows",
+        screen: "1920x1080",
+        locale: "en-US",
+      });
+    }
+    if (path === "/ui/api/profiles/regenerate-fingerprint") {
+      return Response.json({
+        ok: true,
+        regenerated: [{
+          id: "p1",
+          previousSeed: 1001,
+          fingerprintSeed: 30491029,
+          seedHex: "01D13EE5",
+          platformOs: "windows",
+          screen: "1920x1080",
+          locale: "en-US",
+        }],
+        skippedRunning: ["p2"],
+        missing: [],
+      });
+    }
+    return Response.json({ ok: false, error: "Not found" }, { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const withFleet = await api.fetchFingerprintReportsWithFleet();
+  expect(withFleet.fleet?.score).toBe(82);
+  expect(withFleet.fleet?.grade).toBe("A");
+  expect(calls[0]).toEqual({ path: "/ui/api/settings/fingerprints", method: "GET", body: undefined, settingsHeader: "1" });
+
+  const healed = await api.healFingerprintFleet("heal-all");
+  expect(healed.reseededCount).toBe(1);
+  expect(healed.fleet.grade).toBe("S+");
+  expect(calls[1]).toEqual({ path: "/ui/api/settings/fingerprints/heal", method: "POST", body: JSON.stringify({ action: "heal-all" }), settingsHeader: "1" });
+
+  const regen = await api.regenerateProfileFingerprint("p1", { archetype: "win-workstation-rtx", alignLocale: true });
+  expect(regen.seedHex).toBe("0138A6E5");
+  expect(calls[2]).toEqual({
+    path: "/ui/api/profiles/p1/regenerate-fingerprint",
+    method: "POST",
+    body: JSON.stringify({ archetype: "win-workstation-rtx", alignLocale: true }),
+    settingsHeader: null,
+  });
+
+  const batch = await api.regenerateProfilesFingerprintBatch(["p1", "p2"]);
+  expect(batch.regenerated).toHaveLength(1);
+  expect(batch.skippedRunning).toEqual(["p2"]);
+  expect(calls[3]).toEqual({
+    path: "/ui/api/profiles/regenerate-fingerprint",
+    method: "POST",
+    body: JSON.stringify({ ids: ["p1", "p2"] }),
+    settingsHeader: null,
+  });
+
+  // Malformed payloads are rejected strictly
+  response({ ok: true, reports: [sampleReport], fleet: { ...sampleFleet, score: 150 } });
+  await expect(api.fetchFingerprintReportsWithFleet()).rejects.toThrow("incomplete");
+
+  response({ ok: true, action: "invalid", reseededCount: 0, alignedLocaleCount: 0, upgradedEngineCount: 0, skippedRunningCount: 0, fleet: sampleFleet });
+  await expect(api.healFingerprintFleet("heal-all")).rejects.toThrow("incomplete");
+
+  response({ ok: true, id: "p1", previousSeed: -1, fingerprintSeed: 12, seedHex: "0000000C", platformOs: "windows", screen: "1920x1080", locale: "en-US" });
+  await expect(api.regenerateProfileFingerprint("p1")).rejects.toThrow("incomplete");
+
+  response({ ok: false, error: "Profile is running" }, 409);
+  await expect(api.regenerateProfileFingerprint("p1")).rejects.toThrow("Profile is running");
+});
