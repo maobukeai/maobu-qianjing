@@ -49,7 +49,64 @@ test("details panel renders Overview and Activity timeline tabs plus notes secti
   expect(html).toContain("Activity timeline");
   expect(html).toContain("Warmup phase 2");
   expect(html).toContain("Edit notes");
+  expect(html).toContain("127.0.0.1:1080");
+  expect(html).toContain('aria-label="Copy proxy"');
+  expect(html).toContain("1 cookies");
+  expect(html).not.toContain("Focus window");
   expect(html).not.toMatch(/aria-modal|role="dialog"/);
+});
+
+test("readiness strip shows 2FA configured, hides Copy proxy for unsafe proxies, and exposes Focus window on desktop", () => {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { __TAURI_INTERNALS__: { invoke: async () => ({ ok: true, action: "focus", affected: ["env-live"], missing: [], failed: [] }) } },
+  });
+  try {
+    const runningProfile = {
+      id: "env-live",
+      name: "Live profile",
+      engine: "chromium",
+      chromiumRuntime: "aliasmode",
+      group: "Ops",
+      platform: "shop.example",
+      tags: [],
+      proxy: "10.0.0.2:8080",
+      timezone: "UTC",
+      cookieCount: 5,
+      seeded: true,
+      screen: "1920x1080",
+      has2fa: true,
+      running: true,
+    } as UiProfile;
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        children: createElement(ProfileDetailsPanel, { profile: runningProfile, onClose() {}, onEdit() {}, onInspect() {} }),
+      }),
+    );
+    expect(html).toContain("2FA configured");
+    expect(html).toContain("5 cookies");
+    expect(html).toContain('aria-label="Copy proxy"');
+    expect(html).toContain("Focus window");
+
+    const unsafeProxyHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        children: createElement(ProfileDetailsPanel, {
+          profile: { ...runningProfile, proxy: "secret:pass@10.0.0.2:8080", running: false },
+          onClose() {},
+          onEdit() {},
+          onInspect() {},
+        }),
+      }),
+    );
+    expect(unsafeProxyHtml).toContain("Proxy hidden");
+    expect(unsafeProxyHtml).not.toContain('aria-label="Copy proxy"');
+    expect(unsafeProxyHtml).not.toContain("Focus window");
+    expect(unsafeProxyHtml).not.toContain("secret:pass");
+  } finally {
+    if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
 });
 
 test("details DOM keeps table focus available and actions target the current profile", async () => {

@@ -15,7 +15,11 @@ import {
   type SyncStatusSnapshot,
 } from "./window-control-api.ts";
 import {
+  DEFAULT_WINDOW_SYNC_PREFS,
+  persistWindowSyncPrefs,
+  readWindowSyncPrefs,
   SyncEmergencyBar,
+  WINDOW_SYNC_PREFS_STORAGE_KEY,
   WindowSyncPanel,
   type WindowControlBackend,
 } from "./window-sync-panel.tsx";
@@ -360,5 +364,107 @@ describe("Window layout & safe synchronizer UI", () => {
     await act(async () => { stopBtn.click(); });
     await h.flush();
     expect(calls.some((c) => c.name === "sync_stop")).toBe(true);
+  });
+
+  test("persists layout/sync prefs, renders monitor DPI badges, quick presets, and running slave helpers", async () => {
+    const h = await createDom();
+    dispose = h.cleanup;
+    const arrangeCalls: unknown[] = [];
+
+    persistWindowSyncPrefs({
+      ...DEFAULT_WINDOW_SYNC_PREFS,
+      customCols: "3",
+      customRows: "2",
+      gapPx: "12",
+      syncMouseMove: true,
+      jitterMinMs: "25",
+    });
+    expect(readWindowSyncPrefs()).toMatchObject({
+      customCols: "3",
+      customRows: "2",
+      gapPx: "12",
+      syncMouseMove: true,
+      jitterMinMs: "25",
+    });
+
+    const mockBackend: WindowControlBackend = {
+      isAvailable: () => true,
+      listMonitors: async () => SAMPLE_MONITORS,
+      listManagedWindows: async () => SAMPLE_WINDOWS,
+      arrangeWindows: async (req) => {
+        arrangeCalls.push(req);
+        return { arranged: [{}, {}], skipped: [] };
+      },
+      runWindowAction: async (req) => ({ affected: req.profileIds, missing: [] }),
+      fetchSyncStatus: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      startWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true, active: true }),
+      stopWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      pauseWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      updateSyncSlaves: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      injectSyncTexts: async () => ({ queuedProfiles: [], skippedProfiles: [] }),
+    };
+
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <WindowSyncPanel
+            open
+            onClose={() => {}}
+            profiles={[
+              { id: "p1", name: "Alpha Shop", running: true, customNo: "101" },
+              { id: "p2", name: "Beta Shop", running: true, customNo: "102" },
+            ]}
+            syncState={{ ...IDLE_SYNC_STATUS, supported: true }}
+            onSyncStateChange={() => {}}
+            backend={mockBackend}
+          />
+        </I18nProvider>,
+      );
+    });
+    await h.flush();
+
+    // Monitor DPI badges
+    const badges = [...h.container.querySelectorAll<HTMLButtonElement>(".wsync-monitor-badge")];
+    expect(badges).toHaveLength(2);
+    expect(badges[0]!.textContent).toContain("Primary · 125%");
+    expect(badges[1]!.textContent).toContain("100% DPI");
+
+    // Click second monitor badge to switch monitor target
+    await act(async () => { badges[1]!.click(); });
+    await h.flush();
+
+    // Click 4×3 Grid quick preset
+    const preset4x3 = [...h.container.querySelectorAll<HTMLButtonElement>(".wsync-quick-chip")].find(
+      (b) => b.textContent?.trim() === "4×3 Grid",
+    )!;
+    expect(preset4x3).toBeTruthy();
+    await act(async () => { preset4x3.click(); });
+    await h.flush();
+
+    expect(arrangeCalls[0]).toMatchObject({
+      mode: "custom_grid",
+      monitor: "mon_2",
+      cols: 4,
+      rows: 3,
+      gapPx: 12,
+    });
+    const stored = JSON.parse(h.dom.localStorage.getItem(WINDOW_SYNC_PREFS_STORAGE_KEY) ?? "{}") as Record<string, unknown>;
+    expect(stored.monitorTarget).toBe("mon_2");
+    expect(stored.customCols).toBe("4");
+    expect(stored.customRows).toBe("3");
+
+    // Select all running slaves / Clear slaves quick buttons
+    const selectAllSlaves = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Select all running slaves",
+    )!;
+    const clearSlaves = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Clear slaves",
+    )!;
+    expect(selectAllSlaves).toBeTruthy();
+    expect(clearSlaves).toBeTruthy();
+    await act(async () => { selectAllSlaves.click(); });
+    expect(h.container.textContent).toContain("Slave windows (1 selected)");
+    await act(async () => { clearSlaves.click(); });
+    expect(h.container.textContent).toContain("Slave windows (0 selected)");
   });
 });

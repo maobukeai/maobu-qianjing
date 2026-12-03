@@ -769,7 +769,7 @@ button.newgroup:disabled { color: var(--faint); border-color: var(--line); backg
 .workspace-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 27px 26px 0; }
 .workspace-content > .error, .workspace-content > .update-banner { width: 100%; margin: 0 0 14px; }
 .workspace-footer {
-  display: flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto;
   min-height: 42px; padding: 12px 26px 14px;
   color: var(--faint); font-size: 11px;
 }

@@ -181,6 +181,86 @@
 
 .profile-details-warning { display: flex; align-items: flex-start; gap: 7px; margin: 12px 0 0; padding: 10px; border-radius: var(--r-sm); background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn-ink); font-size: var(--t-xs); line-height: 1.6; }
 .profile-details-warning .icon { flex: 0 0 auto; margin-top: 2px; }
+.profile-details-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.profile-details-focus-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 11px;
+}
+.profile-details-readiness {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+  min-width: 0;
+}
+.profile-details-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.profile-details-pill .icon { width: 11px; height: 11px; flex: 0 0 auto; }
+.profile-details-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-details-pill.is-accent {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.profile-details-pill.is-warn {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.profile-details-pill.is-proxy {
+  padding-right: 4px;
+}
+.profile-details-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.profile-details-copy-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.profile-details-copy-btn.is-copied {
+  color: var(--success-ink);
+  background: var(--success-soft);
+}
 .profile-details-section { padding: 13px 0; border-bottom: 1px solid var(--line-soft); }
 .profile-details-section h3 { margin: 0 0 12px; color: var(--ink); font-size: var(--t-sm); font-weight: 600; }
 .profile-details-section dl { display: grid; gap: 11px; margin: 0; }

@@ -5,6 +5,8 @@ import { useTranslation } from "../i18n.tsx";
 import { QuickProfileNotesEditor } from "../inline-profile-editors.tsx";
 import { ProfileTimeline } from "../profile-timeline.tsx";
 import { AppIcon } from "../ui-primitives.tsx";
+import { isWindowControlDesktopAvailable, runWindowAction } from "../window-control-api.ts";
+import { copyPlainText } from "./copy-field.tsx";
 import "./profile-details.css";
 
 export type ProfileDetailsTab = "overview" | "timeline";
@@ -20,6 +22,8 @@ export interface ProfileDetailsPanelProps {
   onOpenLogs?: () => void;
   onRetryLaunch?: (id: string) => void | Promise<void>;
   onEditProxy?: (id: string) => void;
+  /** Optional desktop window focus override (defaults to Tauri runWindowAction). */
+  onFocusWindow?: (id: string) => void | Promise<void>;
   /** The parent owns opening focus and returning to the row that opened this panel. */
   headingRef?: Ref<HTMLHeadingElement>;
   id?: string;
@@ -50,6 +54,7 @@ export function ProfileDetailsPanel({
   onOpenLogs,
   onRetryLaunch,
   onEditProxy,
+  onFocusWindow,
   headingRef,
   id,
 }: ProfileDetailsPanelProps) {
@@ -63,6 +68,9 @@ export function ProfileDetailsPanel({
   const [selection, setSelection] = useState<{ profileId: string; tab: ProfileDetailsTab } | null>(null);
   const [tabFocus, setTabFocus] = useState<{ profileId: string; tab: ProfileDetailsTab } | null>(null);
   const [savedNotesOverride, setSavedNotesOverride] = useState<{ id: string; value: string } | null>(null);
+  const [proxyCopied, setProxyCopied] = useState(false);
+  const [focusBusy, setFocusBusy] = useState(false);
+  const copyTimer = useRef<number | null>(null);
   const profileId = profile?.id ?? "";
   const activeTab = selection?.profileId === profileId ? selection.tab : "overview";
   const tabbableTab = tabFocus?.profileId === profileId ? tabFocus.tab : activeTab;
@@ -72,7 +80,12 @@ export function ProfileDetailsPanel({
     setSelection(null);
     setTabFocus(null);
     setSavedNotesOverride(null);
+    setProxyCopied(false);
+    setFocusBusy(false);
   }, [profileId]);
+  useEffect(() => () => {
+    if (copyTimer.current !== null && typeof window !== "undefined") window.clearTimeout(copyTimer.current);
+  }, []);
   useEffect(() => { if (content.current) content.current.scrollTop = 0; }, [profileId, activeTab]);
 
   function changeTab(tab: ProfileDetailsTab) {
@@ -145,7 +158,78 @@ export function ProfileDetailsPanel({
             </div>
             <div className="profile-details-content" ref={content}>
                 <div id={overviewPanelId} role="tabpanel" aria-labelledby={overviewTabId} tabIndex={0} hidden={activeTab !== "overview"}>
-                  <div className={`profile-details-status profile-status${profile.running ? " is-running running" : ""}`}>{t(profile.running ? "Running" : "Stopped")}</div>
+                  <div className="profile-details-status-row">
+                    <div className={`profile-details-status profile-status${profile.running ? " is-running running" : ""}`}>{t(profile.running ? "Running" : "Stopped")}</div>
+                    {profile.running && (isWindowControlDesktopAvailable() || !!onFocusWindow) && (
+                      <button
+                        type="button"
+                        className="btn xs profile-details-focus-btn"
+                        disabled={focusBusy}
+                        onClick={() => {
+                          if (focusBusy) return;
+                          setFocusBusy(true);
+                          const task = onFocusWindow
+                            ? Promise.resolve(onFocusWindow(profile.id))
+                            : runWindowAction({ action: "focus", profileIds: [profile.id] });
+                          void task.catch(() => {}).finally(() => setFocusBusy(false));
+                        }}
+                      >
+                        <AppIcon name="window" className="sm" />
+                        <span>{t("Focus window")}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="profile-details-readiness" aria-label={t("Environment readiness")}>
+                    <span className="profile-details-pill is-accent" data-readiness-engine>
+                      <AppIcon name="globe" className="sm" />
+                      <span>{browser}</span>
+                    </span>
+                    <span
+                      className={`profile-details-pill${profile.proxyError ? " is-warn" : ""}${proxy && !profile.proxyError ? " is-proxy" : ""}`}
+                      data-readiness-proxy
+                    >
+                      <span className={proxy && !profile.proxyError ? "profile-details-mono" : undefined}>
+                        {profile.proxyError
+                          ? t("Invalid proxy")
+                          : proxy || t(profile.proxy ? "Proxy hidden" : "Direct")}
+                      </span>
+                      {proxy && !profile.proxyError && (
+                        <button
+                          type="button"
+                          className={`profile-details-copy-btn${proxyCopied ? " is-copied" : ""}`}
+                          aria-label={t(proxyCopied ? "Copied proxy" : "Copy proxy")}
+                          title={t(proxyCopied ? "Copied proxy" : "Copy proxy")}
+                          onClick={() => {
+                            void copyPlainText(proxy)
+                              .then(() => {
+                                setProxyCopied(true);
+                                if (copyTimer.current !== null && typeof window !== "undefined") {
+                                  window.clearTimeout(copyTimer.current);
+                                }
+                                if (typeof window !== "undefined") {
+                                  copyTimer.current = window.setTimeout(() => setProxyCopied(false), 1400);
+                                }
+                              })
+                              .catch(() => setProxyCopied(false));
+                          }}
+                        >
+                          <AppIcon name={proxyCopied ? "check" : "copy"} className="sm" />
+                        </button>
+                      )}
+                    </span>
+                    {profile.has2fa && (
+                      <span className="profile-details-pill is-accent" data-readiness-2fa>
+                        <AppIcon name="key" className="sm" />
+                        <span>{t("2FA configured")}</span>
+                      </span>
+                    )}
+                    {typeof cookies === "number" && (
+                      <span className="profile-details-pill" data-readiness-cookies>
+                        <AppIcon name="cookie" className="sm" />
+                        <span>{t("{count} cookies", { count: cookies })}</span>
+                      </span>
+                    )}
+                  </div>
                   {profile.restartPending && <p className="profile-details-warning"><AppIcon name="refresh" className="sm" /><span>{t("Saved changes apply at the next start.")}</span></p>}
                   <section className="profile-details-section" aria-label={t("Environment identity")}>
                     <h3>{t("Environment identity")}</h3>

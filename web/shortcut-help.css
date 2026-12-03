@@ -137,7 +137,7 @@ button.shortcut-help-row { cursor: pointer; }
 button.shortcut-help-row:hover { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-line); }
 .shortcut-help-row.current { color: var(--muted); }
 .shortcut-help-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
-.shortcut-help-keys { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.shortcut-help-keys { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 3px; flex-shrink: 0; max-width: 48%; }
 .shortcut-help kbd {
   display: inline-flex;
   align-items: center;
