@@ -60,6 +60,73 @@ export interface FingerprintReport {
   checks: PresentableFingerprintCheck[];
   measuredAt?: string;
 }
+export type FleetHealAction =
+  | "reseed-collisions"
+  | "align-locales"
+  | "upgrade-chromium155"
+  | "heal-all";
+export type FingerprintFleetFindingCode =
+  | "seed_collision"
+  | "shared_proxy_same_platform"
+  | "geo_locale_mismatch"
+  | "legacy_engine"
+  | "unverified_profile"
+  | "software_renderer";
+export interface FingerprintFleetFinding {
+  code: FingerprintFleetFindingCode;
+  severity: "critical" | "warning" | "info";
+  profileIds: string[];
+  detail: string;
+  healAction?: Exclude<FleetHealAction, "heal-all">;
+}
+export interface FingerprintFleetSummary {
+  score: number;
+  grade: "S+" | "A" | "B" | "C";
+  totalProfiles: number;
+  uniqueSeeds: number;
+  seedCollisionCount: number;
+  geoLocaleMismatchCount: number;
+  legacyEngineCount: number;
+  sharedProxySamePlatformCount: number;
+  unverifiedCount: number;
+  findings: FingerprintFleetFinding[];
+  healable: {
+    reseedCollisions: number;
+    alignLocales: number;
+    upgradeChromium155: number;
+    runningBlocked: number;
+  };
+}
+export interface FingerprintReportsWithFleet {
+  reports: FingerprintReport[];
+  fleet?: FingerprintFleetSummary;
+}
+export interface FleetHealResult {
+  action: FleetHealAction;
+  reseededCount: number;
+  alignedLocaleCount: number;
+  upgradedEngineCount: number;
+  skippedRunningCount: number;
+  fleet: FingerprintFleetSummary;
+}
+export interface RegenerateFingerprintOptions {
+  archetype?: string;
+  alignLocale?: boolean;
+}
+export interface RegenerateFingerprintResult {
+  id: string;
+  previousSeed: number;
+  fingerprintSeed: number;
+  seedHex: string;
+  platformOs: string;
+  screen: string;
+  locale: string;
+}
+export interface BatchRegenerateFingerprintResult {
+  regenerated: RegenerateFingerprintResult[];
+  skippedRunning: string[];
+  missing: string[];
+}
 export type LocalDiscovery = LocalProxyDiscoveryReport;
 export type UpdateResult = UpdateCheckResult;
 function object(value: unknown): value is Record<string, any> { return !!value && typeof value === "object" && !Array.isArray(value); }
@@ -106,6 +173,67 @@ function report(value: unknown): boolean {
     && object(value.summary) && ["pass", "warn", "fail", "unknown"].every(key => count(value.summary[key]))
     && list(value.checks, item => text(item.id) && text(item.label) && text(item.detail) && ["pass", "warn", "fail", "unknown"].includes(item.status) && (item.recommendation === undefined || text(item.recommendation))
       && (item.detailMessage === undefined || isFingerprintCheckMessage(item.detailMessage)) && (item.evidence === undefined || isFingerprintCheckEvidence(item.evidence)));
+}
+const FLEET_HEAL_ACTIONS: readonly FleetHealAction[] = ["reseed-collisions", "align-locales", "upgrade-chromium155", "heal-all"];
+const FLEET_FINDING_HEAL_ACTIONS: readonly Exclude<FleetHealAction, "heal-all">[] = ["reseed-collisions", "align-locales", "upgrade-chromium155"];
+const FLEET_FINDING_CODES: readonly FingerprintFleetFindingCode[] = [
+  "seed_collision",
+  "shared_proxy_same_platform",
+  "geo_locale_mismatch",
+  "legacy_engine",
+  "unverified_profile",
+  "software_renderer",
+];
+function fleetFinding(value: unknown): boolean {
+  return object(value)
+    && FLEET_FINDING_CODES.includes(value.code)
+    && ["critical", "warning", "info"].includes(value.severity)
+    && Array.isArray(value.profileIds) && value.profileIds.every(text)
+    && text(value.detail)
+    && (value.healAction === undefined || FLEET_FINDING_HEAL_ACTIONS.includes(value.healAction));
+}
+function fleetSummary(value: unknown): boolean {
+  return object(value)
+    && typeof value.score === "number" && Number.isFinite(value.score) && value.score >= 0 && value.score <= 100
+    && ["S+", "A", "B", "C"].includes(value.grade)
+    && count(value.totalProfiles)
+    && count(value.uniqueSeeds)
+    && count(value.seedCollisionCount)
+    && count(value.geoLocaleMismatchCount)
+    && count(value.legacyEngineCount)
+    && count(value.sharedProxySamePlatformCount)
+    && count(value.unverifiedCount)
+    && list(value.findings, fleetFinding)
+    && object(value.healable)
+    && count(value.healable.reseedCollisions)
+    && count(value.healable.alignLocales)
+    && count(value.healable.upgradeChromium155)
+    && count(value.healable.runningBlocked);
+}
+function fleetHealResult(value: unknown): boolean {
+  return object(value)
+    && FLEET_HEAL_ACTIONS.includes(value.action)
+    && count(value.reseededCount)
+    && count(value.alignedLocaleCount)
+    && count(value.upgradedEngineCount)
+    && count(value.skippedRunningCount)
+    && fleetSummary(value.fleet);
+}
+function regeneratedFingerprintItem(value: unknown): boolean {
+  return object(value)
+    && text(value.id) && value.id.length > 0
+    && count(value.previousSeed)
+    && count(value.fingerprintSeed)
+    && text(value.seedHex) && value.seedHex.length > 0
+    && text(value.platformOs)
+    && text(value.screen)
+    && text(value.locale);
+}
+function batchRegenerateResult(value: unknown): boolean {
+  return object(value)
+    && list(value.regenerated, regeneratedFingerprintItem)
+    && Array.isArray(value.skippedRunning) && value.skippedRunning.every(text)
+    && Array.isArray(value.missing) && value.missing.every(text);
 }
 function githubLink(value: unknown): boolean {
   if (!text(value)) return false;
@@ -311,7 +439,96 @@ export async function discoverProxies(input: LocalProxyDiscoveryRequest = {}): P
   const result = await request<{ discovery: unknown }>("/network/discover", "POST", input);
   return read(result.discovery, value => discovery(value, input));
 }
-export async function fetchFingerprintReports(): Promise<FingerprintReport[]> { return read((await request<any>("/fingerprints")).reports, value => Array.isArray(value) && value.every(report)); }
+export async function fetchFingerprintReportsWithFleet(): Promise<FingerprintReportsWithFleet> {
+  const result = await request<{ reports?: unknown; fleet?: unknown }>("/fingerprints");
+  const reports = read<FingerprintReport[]>(result.reports, value => Array.isArray(value) && value.every(report));
+  if (result.fleet === undefined) return { reports };
+  const fleet = read<FingerprintFleetSummary>(result.fleet, fleetSummary);
+  return { reports, fleet };
+}
+export async function fetchFingerprintReports(): Promise<FingerprintReport[]> {
+  return (await fetchFingerprintReportsWithFleet()).reports;
+}
+export async function healFingerprintFleet(action: FleetHealAction): Promise<FleetHealResult> {
+  const result = await request<unknown>("/fingerprints/heal", "POST", { action });
+  const parsed = read<FleetHealResult>(result, fleetHealResult);
+  return {
+    action: parsed.action,
+    reseededCount: parsed.reseededCount,
+    alignedLocaleCount: parsed.alignedLocaleCount,
+    upgradedEngineCount: parsed.upgradedEngineCount,
+    skippedRunningCount: parsed.skippedRunningCount,
+    fleet: parsed.fleet,
+  };
+}
+async function profileFingerprintRequest<T>(path: string, body: Record<string, unknown>, fallbackError: string): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: withStandaloneAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => {
+    notifyUnauthorizedResponse(response.status, path);
+    throw new Error("The local service returned an invalid response");
+  });
+  if (!object(result)) {
+    notifyUnauthorizedResponse(response.status, path);
+    throw new Error("The local service returned an invalid response");
+  }
+  if (response.status === 401) {
+    notifyUnauthorizedResponse(401, path, text(result.error) ? result.error : "");
+  } else if (response.status === 423) {
+    notifyAppLockedFromResponse(423, result);
+  }
+  if (!response.ok || result.ok !== true) {
+    throw new Error(text(result.error) ? result.error : fallbackError);
+  }
+  return result as T;
+}
+export async function regenerateProfileFingerprint(
+  id: string,
+  opts?: RegenerateFingerprintOptions,
+): Promise<RegenerateFingerprintResult> {
+  const payload: Record<string, unknown> = {};
+  if (opts?.archetype !== undefined && opts.archetype !== "") payload.archetype = opts.archetype;
+  if (opts?.alignLocale !== undefined) payload.alignLocale = opts.alignLocale;
+  const result = await profileFingerprintRequest<unknown>(
+    `/ui/api/profiles/${encodeURIComponent(id)}/regenerate-fingerprint`,
+    payload,
+    "Could not regenerate profile fingerprint",
+  );
+  const parsed = read<RegenerateFingerprintResult>(result, regeneratedFingerprintItem);
+  return {
+    id: parsed.id,
+    previousSeed: parsed.previousSeed,
+    fingerprintSeed: parsed.fingerprintSeed,
+    seedHex: parsed.seedHex,
+    platformOs: parsed.platformOs,
+    screen: parsed.screen,
+    locale: parsed.locale,
+  };
+}
+export async function regenerateProfilesFingerprintBatch(
+  ids: string[],
+  opts?: RegenerateFingerprintOptions,
+): Promise<BatchRegenerateFingerprintResult> {
+  const payload: Record<string, unknown> = { ids };
+  if (opts?.archetype !== undefined && opts.archetype !== "") payload.archetype = opts.archetype;
+  if (opts?.alignLocale !== undefined) payload.alignLocale = opts.alignLocale;
+  const result = await profileFingerprintRequest<unknown>(
+    "/ui/api/profiles/regenerate-fingerprint",
+    payload,
+    "Could not regenerate profile fingerprints",
+  );
+  const parsed = read<BatchRegenerateFingerprintResult>(result, batchRegenerateResult);
+  return {
+    regenerated: parsed.regenerated,
+    skippedRunning: parsed.skippedRunning,
+    missing: parsed.missing,
+  };
+}
 export async function measureFingerprint(profileId: string): Promise<FingerprintReport> { return read((await request<any>(`/fingerprints/${encodeURIComponent(profileId)}/measure`, "POST")).report, report); }
 export async function fetchIntegrationInfo(): Promise<IntegrationInfo> { return read((await request<any>("/integrations")).integration, integration); }
 export async function probeIntegration(): Promise<IntegrationProbeResult> { return read((await request<any>("/integrations/probe", "POST")).probe, probe); }

@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { checkProxy, fetchProfileEdit, ProxyCheckError, type ProxyCheckResult, type UiProfile } from "./api.ts";
-import { fetchFingerprintReports, measureFingerprint, type FingerprintReport } from "./settings-api.ts";
+import { fetchFingerprintReports, measureFingerprint, regenerateProfileFingerprint, type FingerprintReport, type RegenerateFingerprintResult } from "./settings-api.ts";
 import { presentFingerprintCheck, type FingerprintCheckStatus, type FingerprintTranslator } from "../src/fingerprint-check-presentation.ts";
 import { parsePastedProxy } from "./proxy-input.ts";
 import { proxyCheckNote } from "./proxy-check-presentation.ts";
 import { ProfileTimeline } from "./profile-timeline.tsx";
+import { AppIcon } from "./ui-primitives.tsx";
 import { useTranslation } from "./i18n.tsx";
 import "./environment-inspection.css";
 
@@ -19,8 +20,9 @@ export interface EnvironmentInspectionPageProps {
   onExplainFingerprint: (report: FingerprintReport) => void;
   onOpenLogs?: () => void;
   onRetryLaunch?: (id: string) => void | Promise<void>;
+  onFingerprintRegenerated?: (result: RegenerateFingerprintResult) => void;
 }
-type Task = "review" | "proxy" | "measure";
+type Task = "review" | "proxy" | "measure" | "regenerate";
 interface ExitObservation { result: ProxyCheckResult; checkedAt: number }
 const REPORT_LABELS = { issues: "Needs attention", review: "Review suggested", unmeasured: "Not measured", consistent: "Consistent" };
 const EXIT_LABELS = { working: "Proxy reachable", unstable: "Mixed reachability", failed: "Connection failed", unavailable: "Check unavailable" };
@@ -30,6 +32,7 @@ const SOURCE_LABELS: Record<InspectionEvidenceSource, string> = { configuration:
 const CHECKS: Record<string, { source: InspectionEvidenceSource; label: string }> = {
   identity_seed: { source: "configuration", label: "Fixed identity seed" }, screen_config: { source: "configuration", label: "Screen configuration" },
   timezone_config: { source: "configuration", label: "Timezone configuration" }, locale_config: { source: "configuration", label: "Language configuration" },
+  geo_locale_coherence: { source: "configuration", label: "Geo-locale coherence" },
   desktop_persona: { source: "configuration", label: "Desktop identity" }, engine_identity: { source: "configuration", label: "Engine identity" },
   proxy_config: { source: "route", label: "Network route configuration" }, runtime_config: { source: "provenance", label: "Applied runtime configuration" },
   browser_sample: { source: "provenance", label: "Browser measurement" }, capture_source: { source: "provenance", label: "Measurement source and current identity" },
@@ -39,7 +42,7 @@ const CHECKS: Record<string, { source: InspectionEvidenceSource; label: string }
   locale_configuration: { source: "measurement", label: "Measured language and configuration" }, screen_measurement: { source: "measurement", label: "Measured screen and configuration" },
   screen_available: { source: "measurement", label: "Available screen bounds" }, timezone_measurement: { source: "measurement", label: "Measured timezone and configuration" },
   language_consistency: { source: "measurement", label: "Measured language consistency" }, sample_errors: { source: "measurement", label: "Measurement completeness" },
-  import_attestation: { source: "measurement", label: "Imported identity check" },
+  import_attestation: { source: "measurement", label: "Imported identity check" }, webgl_os_coherence: { source: "measurement", label: "WebGL and OS coherence" },
 };
 const PRIORITY: Record<FingerprintCheckStatus, number> = { fail: 0, warn: 1, unknown: 2, pass: 3 };
 const EDIT_FIELDS: Partial<Record<string, { field: InspectionEditField; label: string }>> = {
@@ -47,6 +50,7 @@ const EDIT_FIELDS: Partial<Record<string, { field: InspectionEditField; label: s
   screen_config: { field: "resolution", label: "Screen" },
   timezone_config: { field: "timezone", label: "Timezone" },
   locale_config: { field: "locale", label: "Language" },
+  geo_locale_coherence: { field: "locale", label: "Language" },
   identity_seed: { field: "fingerprintSeed", label: "Fingerprint seed" },
   screen_measurement: { field: "resolution", label: "Screen" },
   timezone_measurement: { field: "timezone", label: "Timezone" },
@@ -149,7 +153,7 @@ export function buildInspectionDiagnosticSummary(report: FingerprintReport, opti
 }
 
 /** An inspectable workflow: report reads are local; network and browser probes are explicit. */
-export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0, onBack, onEditProfile, onExplainFingerprint, onOpenLogs, onRetryLaunch }: EnvironmentInspectionPageProps) {
+export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0, onBack, onEditProfile, onExplainFingerprint, onOpenLogs, onRetryLaunch, onFingerprintRegenerated }: EnvironmentInspectionPageProps) {
   const { t, language } = useTranslation();
   const id = profile?.id ?? "";
   // UiProfile.proxy is a display value. Never parse it or send it as credentials.
@@ -161,6 +165,9 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [proxyError, setProxyError] = useState<string | null>(null);
   const [measurementError, setMeasurementError] = useState<string | null>(null);
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+  const [regenerateNotice, setRegenerateNotice] = useState<string | null>(null);
+  const [regenerateError, setRegenerateError] = useState<string | null>(null);
   const [showPassed, setShowPassed] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<InspectionEvidenceSource | "all">("all");
@@ -208,7 +215,9 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
       setExit(null); setReport(null); setReviewedAt(null); setProxyError(null); setReviewError(null); setMeasurementError(null);
       setConfigurationChanged(changed);
       setCopyFeedback(null);
-      if (different) { setShowPassed(false); setShowTimeline(false); setSourceFilter("all"); setSearch(""); }
+      setConfirmRegenerate(false);
+      setRegenerateError(null);
+      if (different) { setRegenerateNotice(null); setShowPassed(false); setShowTimeline(false); setSourceFilter("all"); setSearch(""); }
     }
     if (active && id) void review(true);
     return () => { state.generation++; state.active = false; state.busy = false; };
@@ -258,6 +267,27 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
       if (owns(generation, id)) setMeasurementError("The browser measurement could not be completed. The previous report is preserved. Refresh the review and try again.");
     } finally {
       if (owns(generation, id)) { state.busy = false; setBusy(null); }
+    }
+  }
+  async function regenerate() {
+    const state = ownership.current;
+    if (!profile || profile.running || !active || state.busy || state.id !== id) return;
+    const generation = ++state.generation;
+    state.busy = true; setBusy("regenerate"); setConfirmRegenerate(false); setRegenerateError(null); setRegenerateNotice(null);
+    setCopyFeedback(null);
+    try {
+      const result = await regenerateProfileFingerprint(id);
+      if (!owns(generation, id)) return;
+      setRegenerateNotice(t("Fresh device fingerprint generated (#{seedHex}).", { seedHex: result.seedHex }));
+      onFingerprintRegenerated?.(result);
+      state.busy = false; setBusy(null);
+      await review(true);
+    } catch (error) {
+      if (owns(generation, id)) {
+        setRegenerateError(error instanceof Error && error.message ? error.message : t("Could not regenerate profile fingerprint"));
+      }
+    } finally {
+      if (owns(generation, id) && state.busy) { state.busy = false; setBusy(null); }
     }
   }
   const presented = useMemo(() => (report?.checks ?? []).map((check, index) => ({ check, index, source: inspectionEvidenceSource(check.id), view: presentFingerprintCheck(check, t, language) }))
@@ -424,6 +454,35 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
             <div className="inspection-buttons">
               <button className="btn primary" type="button" disabled={!!busy || !measurable} aria-busy={busy === "measure"} onClick={() => void measure()}>{t(busy === "measure" ? "Measuring fingerprint…" : "Measure running browser")}</button>
               <button className="btn" type="button" disabled={!!busy} onClick={() => void review()}>{t(busy === "review" ? "Checking…" : "Refresh review")}</button>
+            </div>
+            <div className="inspection-regenerate">
+              {confirmRegenerate && !profile.running ? (
+                <div className="inspection-regenerate-confirm" role="group" aria-label={t("Confirm fingerprint regeneration")}>
+                  <button className="btn xs primary" type="button" disabled={!!busy} aria-busy={busy === "regenerate"} onClick={() => void regenerate()}>
+                    {t(busy === "regenerate" ? "Regenerating…" : "Confirm fresh fingerprint")}
+                  </button>
+                  <button className="btn xs ghost" type="button" disabled={!!busy} onClick={() => setConfirmRegenerate(false)}>
+                    {t("Cancel")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="btn xs inspection-regenerate-btn"
+                  type="button"
+                  disabled={!!busy || profile.running}
+                  aria-busy={busy === "regenerate"}
+                  title={profile.running ? t("Stop this environment before regenerating its fingerprint.") : undefined}
+                  onClick={() => setConfirmRegenerate(true)}
+                >
+                  <AppIcon name="fingerprint" className="sm" />
+                  <span>{t(busy === "regenerate" ? "Regenerating…" : "Regenerate device fingerprint")}</span>
+                </button>
+              )}
+              {profile.running && (
+                <p className="inspection-note">{t("Stop this environment before regenerating its fingerprint.")}</p>
+              )}
+              {regenerateNotice && <p className="inspection-regenerate-feedback" role="status">{regenerateNotice}</p>}
+              {regenerateError && <p className="inspection-error" role="alert">{regenerateError}</p>}
             </div>
             {(profile.restartPending || profile.engine === "firefox" || !profile.running) && (
               <p className="inspection-note">{t(profile.restartPending ? "The running browser uses an older saved configuration. Reopen it before measuring again." : profile.engine === "firefox" ? "Runtime measurement here requires a running Chromium environment. Saved Firefox configuration can still be reviewed." : "Open this environment yourself, then refresh the review to enable a browser measurement.")}</p>

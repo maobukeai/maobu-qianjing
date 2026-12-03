@@ -71,7 +71,7 @@ import { ROSTER_DENSITY_KEY, RosterDensityControl, parseRosterDensity, type Rost
 import { RosterViews } from "./roster-views.tsx";
 import { RuntimeDownloadProgressView, areRuntimeDownloadsPaused, runtimeDownloadLabel } from "./runtime-download-progress.tsx";
 import { ScriptRunPanel, ScriptsPage } from "./scripts.tsx";
-import type { FingerprintReport } from "./settings-api.ts";
+import { regenerateProfileFingerprint, regenerateProfilesFingerprintBatch, type FingerprintReport, type RegenerateFingerprintResult } from "./settings-api.ts";
 import type { LocalProxyDraftCandidate } from "./settings-center.tsx";
 import { ShortcutHelp } from "./shortcut-help.tsx";
 import { useSignedUpdateStartup } from "./signed-updates.tsx";
@@ -943,6 +943,121 @@ function App() {
       setDeleting(false);
     }
   };
+  const regenerateInFlight = useRef(false);
+  const regenerateSingleProfile = async (
+    profile: UiProfile,
+    opts?: { skipConfirm?: boolean },
+  ): Promise<RegenerateFingerprintResult | void> => {
+    if (regenerateInFlight.current || busy[profile.id]) return;
+    if (workspaceOperationState.blocked) {
+      setActionErr(t(workspaceOperationMessage(workspaceOperationState)));
+      return;
+    }
+    if (profile.running) {
+      flash(t("Stop “{name}” before regenerating its fingerprint.", { name: profile.name || profile.id }), "info");
+      return;
+    }
+    if (!opts?.skipConfirm) {
+      const confirmed = await requestConfirm({
+        title: t("Regenerate fingerprint"),
+        message: t("Generate a fresh hardware seed and device fingerprint for “{name}”?", { name: profile.name || profile.id }),
+        confirmLabel: t("Regenerate fingerprint"),
+        cancelLabel: t("Cancel"),
+      });
+      if (!confirmed || regenerateInFlight.current) return;
+    }
+    regenerateInFlight.current = true;
+    setActionErr(null);
+    try {
+      const result = await regenerateProfileFingerprint(profile.id);
+      setFingerprintRefreshVersion((value) => value + 1);
+      flash(
+        t("Regenerated fingerprint for “{name}” (#{seedHex})", {
+          name: profile.name || profile.id,
+          seedHex: result.seedHex,
+        }),
+        "success",
+      );
+      await load();
+      return result;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setActionErr(msg);
+      throw error;
+    } finally {
+      regenerateInFlight.current = false;
+    }
+  };
+  const regenerateSelectedProfiles = async (targets?: UiProfile[]) => {
+    if (regenerateInFlight.current) return;
+    if (workspaceOperationState.blocked) {
+      setActionErr(t(workspaceOperationMessage(workspaceOperationState)));
+      return;
+    }
+    const list = targets ?? profiles.filter((item) => selected.has(item.id));
+    if (list.length === 0) {
+      flash(t("Select at least one environment first."), "info");
+      return;
+    }
+    if (list.length === 1) {
+      await regenerateSingleProfile(list[0]!).catch(() => {});
+      return;
+    }
+    const stopped = list.filter((item) => !item.running);
+    const runningSkipped = list.length - stopped.length;
+    if (stopped.length === 0) {
+      flash(t("All selected environments are running. Stop them before regenerating fingerprints."), "info");
+      return;
+    }
+    const confirmed = await requestConfirm({
+      title: t("Regenerate fingerprints"),
+      message: runningSkipped > 0
+        ? t("Generate fresh device fingerprints for {count} stopped environments? {skipped} running environment(s) will be skipped.", {
+          count: stopped.length,
+          skipped: runningSkipped,
+        })
+        : t("Generate fresh device fingerprints for {count} environments?", { count: stopped.length }),
+      confirmLabel: t("Regenerate fingerprints"),
+      cancelLabel: t("Cancel"),
+    });
+    if (!confirmed || regenerateInFlight.current) return;
+    regenerateInFlight.current = true;
+    setActionErr(null);
+    try {
+      const result = await regenerateProfilesFingerprintBatch(list.map((item) => item.id));
+      setFingerprintRefreshVersion((value) => value + 1);
+      const count = result.regenerated.length;
+      const skipped = result.skippedRunning.length;
+      const latestHex = count > 0 ? result.regenerated[count - 1]!.seedHex : "";
+      if (count === 1 && skipped === 0) {
+        flash(t("Regenerated fingerprint (#{seedHex})", { seedHex: latestHex }), "success");
+      } else if (count > 0 && skipped > 0) {
+        flash(
+          t("Regenerated {count} fingerprints ({skipped} running skipped). Latest seed: #{seedHex}", {
+            count,
+            skipped,
+            seedHex: latestHex,
+          }),
+          "success",
+        );
+      } else if (count > 0) {
+        flash(
+          t("Regenerated {count} fingerprints. Latest seed: #{seedHex}", {
+            count,
+            seedHex: latestHex,
+          }),
+          "success",
+        );
+      } else {
+        flash(t("No stopped environments were changed ({skipped} running skipped).", { skipped }), "info");
+      }
+      await load();
+    } catch (error) {
+      setActionErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      regenerateInFlight.current = false;
+    }
+  };
 
   const setLaunchFailure = (id: string, message: string | null) => setLaunchFailureState((previous) => {
     const current = previous.workspaceId === currentWorkspaceId ? previous.byId : null; if (message === null && !current?.has(id)) return previous;
@@ -1513,6 +1628,7 @@ function App() {
     if (profileId) {
       if (selected.size > 1 && selected.has(profileId)) {
         const bulkBusy = bulkTaskActive || bulkTaskRefreshing || deleting || workspaceOperationState.blocked;
+        const selectedStoppedCount = profiles.filter((item) => selected.has(item.id) && !item.running).length;
         setContextMenu({
           x: event.clientX,
           y: event.clientY,
@@ -1521,6 +1637,15 @@ function App() {
             { kind: "item", id: "bulk-start", label: t("Start selected"), icon: "play", tone: "primary", disabled: bulkBusy, onSelect: openSelected },
             { kind: "item", id: "bulk-stop", label: t("Stop selected"), icon: "power", disabled: bulkBusy, onSelect: closeSelected },
             { kind: "separator", id: "bulk-sep-1" },
+            {
+              kind: "item",
+              id: "bulk-regenerate-fp",
+              label: t("Regenerate fingerprints"),
+              icon: "fingerprint",
+              disabled: bulkBusy || selectedStoppedCount === 0,
+              title: selectedStoppedCount === 0 ? t("Stop selected environments before regenerating fingerprints.") : undefined,
+              onSelect: () => { void regenerateSelectedProfiles(); },
+            },
             { kind: "item", id: "bulk-cookies", label: t("Add cookies"), icon: "cookie", onSelect: () => openCookie(profiles.filter((item) => selected.has(item.id))) },
             { kind: "item", id: "bulk-script", label: t("Run script"), icon: "play", onSelect: () => { setScriptRunProfiles(profiles.filter((item) => selected.has(item.id))); setScriptRunOpen(true); } },
             { kind: "item", id: "bulk-clear", label: t("Clear selection"), icon: "close", onSelect: () => { rangeSelectionAnchor.current = null; setSelected(new Set()); } },
@@ -1559,6 +1684,15 @@ function App() {
           { kind: "item", id: "row-details", label: t("Environment details"), icon: "window", onSelect: () => { const trigger = profileRow?.querySelector<HTMLButtonElement>(".profile-details-trigger") ?? null; rowHandlersRef.current?.openDetails(profile.id, trigger); } },
           { kind: "item", id: "row-edit", label: t("Edit profile"), icon: "edit", disabled: isBusy, onSelect: () => editModal.openEdit(profile.id) },
           { kind: "item", id: "row-inspect", label: t("Inspect network & fingerprint"), icon: "activity", onSelect: () => openInspection(profile.id) },
+          {
+            kind: "item",
+            id: "row-regenerate-fp",
+            label: t("Regenerate fingerprint"),
+            icon: "fingerprint",
+            disabled: isBusy || profile.running,
+            title: profile.running ? t("Stop this environment before regenerating its fingerprint.") : undefined,
+            onSelect: () => { void regenerateSingleProfile(profile).catch(() => {}); },
+          },
           { kind: "item", id: "row-tags", label: t("Manage tags"), icon: "hash", disabled: isBusy, onSelect: () => openProfileTags(profile) },
           { kind: "item", id: "row-cookie", label: t("Add cookies"), icon: "cookie", onSelect: () => openCookie([profile]) },
           { kind: "item", id: "row-reuse", label: t("Create from this configuration"), icon: "copy", disabled: isReuseLoading, onSelect: () => void createModal.reuseProfileConfiguration(profile.id, profile.name) },
@@ -1706,6 +1840,22 @@ function App() {
     { id: "proxy-vault", label: "Proxy vault", keywords: ["代理库", "资产库", "vault", "proxy"], run: () => { setProxyTabRequest((prev) => ({ task: "vault", seq: (prev?.seq ?? 0) + 1 })); setView("proxies"); } },
     { id: "window-sync", label: "Window layout & synchronizer", keywords: ["窗口", "排布", "平铺", "同步器", "群控", "sync", "grid"], run: () => setWindowSyncOpen(true) },
     { id: "resource-monitor", label: "Real-time resource monitor", keywords: ["资源", "内存", "监控", "休眠", "ram", "cpu", "metrics"], run: () => setResourceDrawerOpen(true) },
+    { id: "fingerprint-fleet-radar", label: "Open anti-association fleet radar", keywords: ["防关联", "雷达", "自愈", "指纹", "radar", "fleet", "heal", "fingerprint"], run: () => openSettingsFromPalette("fingerprints") },
+    ...(selected.size > 0
+      ? [{
+        id: "regenerate-selected-fingerprints",
+        label: selected.size === 1 ? "Regenerate fingerprint for selected environment" : "Regenerate fingerprints for selected environments",
+        keywords: ["指纹", "重置", "换新", "种子", "fingerprint", "regenerate", "seed", "identity"],
+        run: () => { void regenerateSelectedProfiles(); },
+      }]
+      : detailsProfile
+        ? [{
+          id: "regenerate-details-fingerprint",
+          label: "Regenerate fingerprint for current environment",
+          keywords: ["指纹", "重置", "换新", "种子", "fingerprint", "regenerate", "seed", "identity"],
+          run: () => { void regenerateSingleProfile(detailsProfile).catch(() => {}); },
+        }]
+        : []),
     { id: "scripts", label: "Scripts", keywords: ["脚本", "自动化", "automation"], run: () => setView("scripts") },
     { id: "assistant", label: "AI workspace", keywords: ["AI", "助手", "模型", "智能体", "聊天", "Ollama"], run: () => setView("assistant") },
     { id: "extensions", label: "Manage extensions", keywords: ["扩展", "插件", "extension"], run: openExtensions },
@@ -1913,7 +2063,7 @@ function App() {
 
               <ProxiesPage key={`proxies-${currentWorkspaceId ?? "loading"}`} active={view === "proxies"} groups={["", ...groups.slice(1)]} folders={folders} profiles={profiles} loadingProfiles={!loaded} onChanged={refreshImportedProfiles} onTaskSnapshotChange={publishProxyTask} focusTask={view === "proxies" && proxyTaskFocusRequest !== null && proxyTaskFocusRequest.workspaceId === currentWorkspaceId} onTaskFocused={completeProxyTaskFocus} localAssignmentIntent={activeLocalProxyIntent} onDismissLocalAssignmentIntent={dismissLocalProxyAssignment} requestedTask={proxyTabRequest} />
               <LocalAssistantPage active={view === "assistant"} autoLoadDefaultModel={appUnlocked} onOpenMcp={() => { setSettingsTab("integrations"); setView("settings"); }} onOpenModelServices={() => openSettingsFromPalette("models")} draftSuggestion={assistantDraftSuggestion} onDismissDraftSuggestion={(id) => setAssistantDraftSuggestion((current) => (current?.id === id ? null : current))} onReturnToTask={(source) => { if (source.returnKey) { setInspectionId(source.returnKey); setView("inspection"); } }} onLocateProfiles={locateProfilesFromAssistant} />
-              <EnvironmentInspectionPage active={view === "inspection"} profile={inspectionId ? profilesById.get(inspectionId) ?? null : null} refreshVersion={fingerprintRefreshVersion} onBack={backFromInspection} onEditProfile={(id, field, trigger) => { if (!editModal.isEditSessionOpen()) editModal.openEdit(id, field, trigger); }} onExplainFingerprint={explainFingerprint} />
+              <EnvironmentInspectionPage active={view === "inspection"} profile={inspectionId ? profilesById.get(inspectionId) ?? null : null} refreshVersion={fingerprintRefreshVersion} onBack={backFromInspection} onEditProfile={(id, field, trigger) => { if (!editModal.isEditSessionOpen()) editModal.openEdit(id, field, trigger); }} onExplainFingerprint={explainFingerprint} onFingerprintRegenerated={(result) => { setFingerprintRefreshVersion((value) => value + 1); void load(); flash(t("Regenerated fingerprint (#{seedHex})", { seedHex: result.seedHex }), "success"); }} />
               <TrashPage key={`trash-${currentWorkspaceId ?? "loading"}`} active={view === "trash"} onChanged={refreshImportedProfiles} folderTree={folders} onTaskSnapshotChange={(snapshot) => setTrashTaskState({ workspaceId: currentWorkspaceId, snapshot })} />
               <WorkspaceManagementPage key="local-workspaces" active={view === "workspaces"} request={workspacePageRequest} onBack={() => setView("profiles")} onShowRunning={showRunningProfiles} onShowBatchTask={showBulkTask} />
 
@@ -2023,7 +2173,7 @@ function App() {
                   )}
 
                   {!rosterUnavailable && (
-                  <ProfileRosterTable loaded={loaded} profilesCount={profiles.length} filteredCount={filtered.length} flatItems={flatItems} selectableProfilesCount={selectableProfiles.length} numbering={numbering} rosterScope={rosterScope} rosterDensity={rosterDensity} missingRosterGroup={missingRosterGroup} hasRosterRefinements={hasRosterRefinements} revealGroupMatches={revealGroupMatches} sort={sort} hiddenCols={hiddenCols} shownColumns={shownColumns} visibleColumnCount={visibleColumnCount} tableMinWidth={tableMinWidth} tableScrolled={tableScrolled} onTableScrolledChange={setTableScrolled} selected={selected} allVisibleSelected={allVisibleSelected} busy={busy} favoriteProfileIds={favoriteProfileIds} reuseLoadingId={createModal.reuseRequest?.status === "loading" ? createModal.reuseRequest.id : null} twoFaFlashId={twoFaFlash?.id ?? null} viewPreferencesReady={viewPreferencesReady} viewPreferenceBusy={viewPreferenceBusy} language={language} rangeKeyboardActivation={rangeKeyboardActivation} profilePageCount={profilePageCount} visibleProfilePage={visibleProfilePage} pageSize={pageSize} onPageChange={setProfilePage} onPageSizeChange={applyPageSize} runningCount={runningCount} diag={diag} diagWhen={diagWhen} showDiag={showDiag} onToggleDiag={() => setShowDiag((s) => !s)} hasDetails={!!detailsProfile} topRail={runtimeDownloads.length > 0 ? <RuntimeDownloadProgressView downloads={runtimeDownloads} stale={runtimeDownloadsStale} pendingAction={runtimeDownloadAction} onPause={() => { void runRuntimeDownloadAction("pause"); }} onResume={() => { void runRuntimeDownloadAction("resume"); }} onCancel={() => { void runRuntimeDownloadAction("cancel"); }} /> : undefined} footerNote={<span className="statusbar-note"><Icon name="laptop" className="sm" /><span>{t("Data stays on this device")}</span>{statusBarBadges}</span>} detailsPanel={<ProfileDetailsPanel profile={detailsProfile} headingRef={detailsHeading} onClose={closeDetails} onEdit={(id) => editModal.openEdit(id, undefined, detailsTrigger.current ?? undefined)} onInspect={openInspection} onSaveNotes={handleDetailsSaveNotes} onOpenLogs={stableRowHandlers.openLogs} onRetryLaunch={(id) => act(id, openProfile)} onEditProxy={(id) => editModal.openEdit(id, "proxy", detailsTrigger.current ?? undefined)} />} groupDisclosureKey={groupDisclosureKey} motionAllowed={motion.effective === "full"} renderResourceChips={renderResourceChips} onInlineNameSaved={handleInlineNameSaved} onQuickNotesSaved={handleQuickNotesSaved} onInlineEditorError={setActionErr} folderLabel={folderLabel} openLabel={openLabel} onToggleSort={toggleSort} onToggleAll={() => { rangeSelectionAnchor.current = null; toggleAll(); }} onToggleProfileGroup={toggleProfileGroup} onToggleGroupSelection={(matches) => { rangeSelectionAnchor.current = null; setSelected((current) => toggleProfileSelection(current, matches)); }} onCreateInGroup={openCreateInGroup} onManageGroup={(name) => { selectFolder(name); setGroupManagerOpen(true); }} onNewSubfolder={(name) => { openGroupCreate(name || null); setGroupManagerOpen(true); }} onOpenCreate={createModal.openCreate} onOpenBulk={importModal.openBulk} onSelectAllGroups={() => setGroup("all")} onChooseRosterScope={chooseRosterScope} onClearRosterRefinements={clearRosterRefinements} rowHandlers={stableRowHandlers} t={t} />
+                  <ProfileRosterTable loaded={loaded} profilesCount={profiles.length} filteredCount={filtered.length} flatItems={flatItems} selectableProfilesCount={selectableProfiles.length} numbering={numbering} rosterScope={rosterScope} rosterDensity={rosterDensity} missingRosterGroup={missingRosterGroup} hasRosterRefinements={hasRosterRefinements} revealGroupMatches={revealGroupMatches} sort={sort} hiddenCols={hiddenCols} shownColumns={shownColumns} visibleColumnCount={visibleColumnCount} tableMinWidth={tableMinWidth} tableScrolled={tableScrolled} onTableScrolledChange={setTableScrolled} selected={selected} allVisibleSelected={allVisibleSelected} busy={busy} favoriteProfileIds={favoriteProfileIds} reuseLoadingId={createModal.reuseRequest?.status === "loading" ? createModal.reuseRequest.id : null} twoFaFlashId={twoFaFlash?.id ?? null} viewPreferencesReady={viewPreferencesReady} viewPreferenceBusy={viewPreferenceBusy} language={language} rangeKeyboardActivation={rangeKeyboardActivation} profilePageCount={profilePageCount} visibleProfilePage={visibleProfilePage} pageSize={pageSize} onPageChange={setProfilePage} onPageSizeChange={applyPageSize} runningCount={runningCount} diag={diag} diagWhen={diagWhen} showDiag={showDiag} onToggleDiag={() => setShowDiag((s) => !s)} hasDetails={!!detailsProfile} topRail={runtimeDownloads.length > 0 ? <RuntimeDownloadProgressView downloads={runtimeDownloads} stale={runtimeDownloadsStale} pendingAction={runtimeDownloadAction} onPause={() => { void runRuntimeDownloadAction("pause"); }} onResume={() => { void runRuntimeDownloadAction("resume"); }} onCancel={() => { void runRuntimeDownloadAction("cancel"); }} /> : undefined} footerNote={<span className="statusbar-note"><Icon name="laptop" className="sm" /><span>{t("Data stays on this device")}</span>{statusBarBadges}</span>} detailsPanel={<ProfileDetailsPanel profile={detailsProfile} headingRef={detailsHeading} onClose={closeDetails} onEdit={(id) => editModal.openEdit(id, undefined, detailsTrigger.current ?? undefined)} onInspect={openInspection} onSaveNotes={handleDetailsSaveNotes} onOpenLogs={stableRowHandlers.openLogs} onRetryLaunch={(id) => act(id, openProfile)} onEditProxy={(id) => editModal.openEdit(id, "proxy", detailsTrigger.current ?? undefined)} onRegenerateFingerprint={(id) => { const target = profilesById.get(id); return target ? regenerateSingleProfile(target, { skipConfirm: true }) : undefined; }} />} groupDisclosureKey={groupDisclosureKey} motionAllowed={motion.effective === "full"} renderResourceChips={renderResourceChips} onInlineNameSaved={handleInlineNameSaved} onQuickNotesSaved={handleQuickNotesSaved} onInlineEditorError={setActionErr} folderLabel={folderLabel} openLabel={openLabel} onToggleSort={toggleSort} onToggleAll={() => { rangeSelectionAnchor.current = null; toggleAll(); }} onToggleProfileGroup={toggleProfileGroup} onToggleGroupSelection={(matches) => { rangeSelectionAnchor.current = null; setSelected((current) => toggleProfileSelection(current, matches)); }} onCreateInGroup={openCreateInGroup} onManageGroup={(name) => { selectFolder(name); setGroupManagerOpen(true); }} onNewSubfolder={(name) => { openGroupCreate(name || null); setGroupManagerOpen(true); }} onOpenCreate={createModal.openCreate} onOpenBulk={importModal.openBulk} onSelectAllGroups={() => setGroup("all")} onChooseRosterScope={chooseRosterScope} onClearRosterRefinements={clearRosterRefinements} rowHandlers={stableRowHandlers} t={t} />
 
                   )}
 

@@ -755,6 +755,41 @@
   font-weight: 550;
 }
 
+.inspection-regenerate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.inspection-regenerate-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+}
+.inspection-regenerate-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inspection-regenerate-confirm .btn {
+  flex: 1 1 auto;
+}
+.inspection-card p.inspection-regenerate-feedback {
+  margin: 2px 0 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--success-line);
+  background: var(--success-soft);
+  color: var(--success-ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
 .inspection-footnote {
   margin: 2px 4px 0;
   color: var(--faint);
