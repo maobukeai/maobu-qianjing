@@ -223,8 +223,9 @@ test("dashboard selects browser for new profiles", () => {
     expect(prepareDraft({ defaultEngine: "chromium", defaultChromiumRuntime: "aliasmode" }, "all", undefined, t)).toMatchObject({ engine: "chromium", chromiumRuntime: "aliasmode", group: "" });
     expect(prepareDraft(null, "all", undefined, t)).toMatchObject({ engine: "chromium", chromiumRuntime: "", group: "" });
     const reused = prepareDraft({ defaultEngine: "chromium", defaultChromiumRuntime: "aliasmode" }, "Other", { sourceId: "source", name: "Source", group: "QA", engine: "chromium", chromiumRuntime: "cloakbrowser", platformOs: "windows", screen: "1680x1050", platform: "example.com", username: "SECRET", host: "secret.invalid", fingerprintSeed: 123, customNo: "123" }, t);
-    expect(reused).toMatchObject({ name: "Source copy", group: "QA", engine: "chromium", chromiumRuntime: "", platformOs: "windows", screen: "1680x1050", platform: "example.com", username: "", host: "", customNo: "" });
-    expect(reused).not.toHaveProperty("fingerprintSeed");
+    expect(reused).toMatchObject({ name: "Source copy", group: "QA", engine: "chromium", chromiumRuntime: "", platformOs: "windows", screen: "1680x1050", platform: "example.com", username: "", host: "", customNo: "", fingerprintSeed: "" });
+    expect(reused.fingerprintSeed).not.toBe(123);
+    expect(reused.fingerprintSeed).not.toBe("123");
     // Chrome version: 155 is the default where this computer can run it, and 146 stays the default
     // elsewhere. Choosing 146 uses CloakBrowser.
     expect(createModal).toContain('{form.engine === "chromium" && !appMode?.chromiumRuntime && (');
@@ -245,7 +246,7 @@ test("dashboard selects browser for new profiles", () => {
     expect(editModal).toContain("<FingerprintSettings");
     // The fingerprint hints hold for every engine, so they name none.
     const hints = [
-        "The browser keeps the locked values coordinated. Screen and operating system are the only fingerprint settings you can override.",
+        "The browser keeps the locked values coordinated. Pick a device archetype above or leave fields blank for automatic generation.",
         "Leave timezone or CPU blank for automatic settings. Screen size and fingerprint seed need explicit values; a blank language keeps the saved language. A timezone you type stays when the proxy changes.",
         "We recommend keeping every setting automatic. Custom values can make the browser look inconsistent, easier to detect, and can trigger account checks.",
     ];
@@ -271,8 +272,8 @@ test("both engines offer OS choices at creation and only Chromium allows later O
     expect(settings).toContain("{onPlatformOsChange ? (");
     expect(settings).toContain("onPlatformOsChange(event.target.value)");
     expect(settings).toContain('readOnly tabIndex={-1} className="ro"');
-    expect(app).toContain('platformOs={form.platformOs} onPlatformOsChange={(value) => setF("platformOs", value)}');
-    expect(app).toContain('platformOs={editForm.platformOs ?? ""} onPlatformOsChange={editEngine === "chromium" ? (value) => setEF("platformOs", value) : undefined}');
+    expect(app).toMatch(/platformOs=\{form\.platformOs\}\s+onPlatformOsChange=\{\(value\) => setF\("platformOs", value\)\}/);
+    expect(app).toMatch(/platformOs=\{editForm\.platformOs \?\? ""\}\s+onPlatformOsChange=\{editEngine === "chromium" \? \(value\) => setEF\("platformOs", value\) : undefined\}/);
 });
 test("Local timezone follows the proxy and can be refreshed on request", () => {
     expect(app).toContain("Stored · set from the proxy automatically");
