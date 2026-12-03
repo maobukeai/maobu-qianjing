@@ -12,6 +12,40 @@ pub struct SystemDiagnosticProbe {
     pub webview2_version: Option<String>,
     pub webview2_channel: Option<String>,
     pub webview2_available: bool,
+    pub logical_cpus: usize,
+    pub backdrop_kind: String,
+    pub monitor_count: usize,
+}
+
+pub(crate) fn detect_logical_cpus() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn sanitize_os_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if trimmed.is_empty() || trimmed.len() > 96 {
+        return None;
+    }
+    if trimmed.chars().any(|ch| ch.is_control()) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_linux_os_release_pretty_name(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("PRETTY_NAME=") {
+            if let Some(parsed) = sanitize_os_version(value) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn is_valid_webview2_version(raw: &str) -> bool {
@@ -186,7 +220,13 @@ mod win32 {
         None
     }
 
-    pub(crate) fn collect() -> SystemDiagnosticProbe {
+    pub(crate) fn detect_monitor_count() -> usize {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
+        let count = unsafe { GetSystemMetrics(SM_CMONITORS) };
+        usize::try_from(count).ok().filter(|&n| n > 0).unwrap_or(1)
+    }
+
+    pub(crate) fn collect(backdrop_kind: String, monitor_count: usize) -> SystemDiagnosticProbe {
         let nt_key = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
         let product_name = read_reg_sz(HKEY_LOCAL_MACHINE, nt_key, w!("ProductName"));
         let display_version = read_reg_sz(HKEY_LOCAL_MACHINE, nt_key, w!("DisplayVersion"))
@@ -208,14 +248,59 @@ mod win32 {
             webview2_available: webview2.is_some(),
             webview2_version: webview2.as_ref().map(|(v, _)| v.clone()),
             webview2_channel: webview2.map(|(_, ch)| ch.to_owned()),
+            logical_cpus: super::detect_logical_cpus(),
+            backdrop_kind,
+            monitor_count: monitor_count.max(1),
         }
     }
 }
 
-pub(crate) fn collect_system_diagnostic_probe() -> SystemDiagnosticProbe {
+#[cfg(not(windows))]
+fn read_non_windows_os_version() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let raw = String::from_utf8(output.stdout).ok()?;
+        return sanitize_os_version(&raw);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        let file = std::fs::File::open("/etc/os-release").ok()?;
+        let mut content = String::new();
+        file.take(16 * 1024).read_to_string(&mut content).ok()?;
+        return parse_linux_os_release_pretty_name(&content);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn detect_monitor_count() -> usize {
     #[cfg(windows)]
     {
-        win32::collect()
+        win32::detect_monitor_count()
+    }
+    #[cfg(not(windows))]
+    {
+        1
+    }
+}
+
+pub(crate) fn collect_system_diagnostic_probe_with_context(
+    backdrop_kind: String,
+    monitor_count: usize,
+) -> SystemDiagnosticProbe {
+    #[cfg(windows)]
+    {
+        win32::collect(backdrop_kind, monitor_count)
     }
     #[cfg(not(windows))]
     {
@@ -228,13 +313,25 @@ pub(crate) fn collect_system_diagnostic_probe() -> SystemDiagnosticProbe {
             platform: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             os_name: os_name.to_owned(),
-            os_version: None,
+            os_version: read_non_windows_os_version(),
             os_build: None,
             webview2_version: None,
             webview2_channel: None,
             webview2_available: false,
+            logical_cpus: detect_logical_cpus(),
+            backdrop_kind,
+            monitor_count: monitor_count.max(1),
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn collect_system_diagnostic_probe() -> SystemDiagnosticProbe {
+    let backdrop_kind = crate::window_backdrop::probe_windows_backdrop(false)
+        .as_str()
+        .to_owned();
+    let monitor_count = detect_monitor_count();
+    collect_system_diagnostic_probe_with_context(backdrop_kind, monitor_count)
 }
 
 #[tauri::command]
@@ -242,15 +339,35 @@ pub fn system_diagnostic_probe(
     window: tauri::WebviewWindow,
     origin: tauri::State<'_, CredentialOrigin>,
 ) -> Result<SystemDiagnosticProbe, String> {
+    use tauri::Manager;
     credentials::authorize(&window, &origin)?;
-    Ok(collect_system_diagnostic_probe())
+    let backdrop_kind = window
+        .app_handle()
+        .try_state::<crate::window_backdrop::BackdropKind>()
+        .map(|kind| kind.as_str().to_owned())
+        .unwrap_or_else(|| {
+            crate::window_backdrop::probe_windows_backdrop(false)
+                .as_str()
+                .to_owned()
+        });
+    let monitor_count = window
+        .available_monitors()
+        .map(|monitors| monitors.len())
+        .ok()
+        .filter(|&count| count > 0)
+        .unwrap_or_else(detect_monitor_count);
+    Ok(collect_system_diagnostic_probe_with_context(
+        backdrop_kind,
+        monitor_count,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_system_diagnostic_probe, format_windows_os_name, format_windows_os_version,
-        is_valid_webview2_version,
+        collect_system_diagnostic_probe, collect_system_diagnostic_probe_with_context,
+        format_windows_os_name, format_windows_os_version, is_valid_webview2_version,
+        parse_linux_os_release_pretty_name, sanitize_os_version,
     };
 
     #[test]
@@ -288,10 +405,47 @@ mod tests {
     }
 
     #[test]
-    fn probe_collects_host_metadata() {
+    fn parses_non_windows_os_version_strings_safely() {
+        assert_eq!(sanitize_os_version("15.3.1\n"), Some("15.3.1".to_owned()));
+        assert_eq!(sanitize_os_version(""), None);
+        assert_eq!(sanitize_os_version("bad\u{0000}value"), None);
+
+        let os_release =
+            "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.2 LTS\"\nVERSION_ID=\"24.04\"\n";
+        assert_eq!(
+            parse_linux_os_release_pretty_name(os_release),
+            Some("Ubuntu 24.04.2 LTS".to_owned())
+        );
+        assert_eq!(parse_linux_os_release_pretty_name("NAME=Alpine\n"), None);
+    }
+
+    #[test]
+    fn probe_collects_host_metadata_and_serializes_expected_camel_case_fields() {
         let probe = collect_system_diagnostic_probe();
         assert_eq!(probe.platform, std::env::consts::OS);
         assert_eq!(probe.arch, std::env::consts::ARCH);
         assert!(!probe.os_name.is_empty());
+        assert!(probe.logical_cpus >= 1);
+        assert!(probe.monitor_count >= 1);
+        assert!(matches!(
+            probe.backdrop_kind.as_str(),
+            "mica-alt" | "mica" | "none"
+        ));
+
+        let custom = collect_system_diagnostic_probe_with_context("mica-alt".to_owned(), 2);
+        let value = serde_json::to_value(&custom).unwrap();
+        assert_eq!(
+            value.get("logicalCpus").and_then(|v| v.as_u64()),
+            Some(custom.logical_cpus as u64)
+        );
+        assert_eq!(
+            value.get("backdropKind").and_then(|v| v.as_str()),
+            Some("mica-alt")
+        );
+        assert_eq!(value.get("monitorCount").and_then(|v| v.as_u64()), Some(2));
+        assert!(value.get("platform").is_some());
+        assert!(value.get("arch").is_some());
+        assert!(value.get("osName").is_some());
+        assert!(value.get("webview2Available").is_some());
     }
 }

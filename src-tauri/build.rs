@@ -11,10 +11,32 @@ fn main() {
         manifest.join("generated/VERSION.txt").display()
     );
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    if windows {
-        let sidecar = manifest.join("binaries/aliasmode-sidecar-x86_64-pc-windows-msvc.exe");
+    let target = env::var("TARGET").unwrap_or_else(|_| {
+        if windows {
+            "x86_64-pc-windows-msvc".to_owned()
+        } else {
+            String::new()
+        }
+    });
+    if !target.is_empty() {
+        let suffix = if windows { ".exe" } else { "" };
+        let sidecar = manifest.join(format!("binaries/aliasmode-sidecar-{target}{suffix}"));
         if sidecar.exists() {
             println!("cargo:rerun-if-changed={}", sidecar.display());
+            if env::var("PROFILE").as_deref() == Ok("release") {
+                const DEV_STUB_SIDECAR: &[u8] = b"MAOBU_DEV_STUB_SIDECAR";
+                let is_dev_stub = fs::metadata(&sidecar)
+                    .map(|meta| meta.len() == DEV_STUB_SIDECAR.len() as u64)
+                    .unwrap_or(false)
+                    && fs::read(&sidecar)
+                        .map(|bytes| bytes.as_slice() == DEV_STUB_SIDECAR)
+                        .unwrap_or(false);
+                assert!(
+                    !is_dev_stub,
+                    "release build cannot ship the development sidecar stub at {}; run `bun run desktop:prepare` first",
+                    sidecar.display()
+                );
+            }
         }
     }
     tauri_build::build();

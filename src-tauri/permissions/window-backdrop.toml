@@ -1,4 +1,9 @@
 [[permission]]
 identifier = "allow-window-backdrop"
-description = "Allows the trusted main window to synchronize its native light or dark window theme."
-commands.allow = ["set_window_theme"]
+description = "Allows the trusted main window to synchronize its native light or dark window theme and desktop window preferences."
+commands.allow = [
+  "set_window_theme",
+  "get_desktop_window_prefs",
+  "set_window_always_on_top",
+  "set_close_to_tray",
+]

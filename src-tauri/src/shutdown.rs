@@ -147,6 +147,9 @@ fn finish_after_cleanup(
     sidecar: SidecarSupervisor,
     action: CleanupAction,
 ) {
+    if let Some(window_state) = app.try_state::<Arc<crate::window_state::WindowStateManager>>() {
+        window_state.flush();
+    }
     if let Some(sync) = app.try_state::<Arc<crate::win32_sync::SyncController>>() {
         let _ = sync.emergency_stop("app_exit");
     }
@@ -160,6 +163,12 @@ fn finish_after_cleanup(
             Err(error) => exit_after_cleanup_failure(app, &sidecar, error),
         }
     });
+}
+
+fn clear_tray_explicit_quit(app: &AppHandle) {
+    if let Some(tray) = app.try_state::<Arc<crate::tray::TrayState>>() {
+        tray.clear_explicit_quit();
+    }
 }
 
 #[tauri::command]
@@ -252,6 +261,7 @@ fn ask_to_close(
                     }
                     emit_close_resolved(&window, &intent, "cancelled");
                 }
+                clear_tray_explicit_quit(&app);
                 state.transition.store(IDLE, Ordering::Release);
             }
         });
@@ -306,6 +316,7 @@ pub(crate) fn desktop_close_register(
         cancelled
     };
     if let Some(intent) = cancelled {
+        clear_tray_explicit_quit(window.app_handle());
         closing.transition.store(IDLE, Ordering::Release);
         emit_close_resolved(&window, &intent, "cancelled");
     }
@@ -326,6 +337,7 @@ pub(crate) fn desktop_close_unregister(
         .map_err(|_| "Desktop close state is unavailable")?
         .unregister(&session_id);
     if let Some(intent) = cancelled {
+        clear_tray_explicit_quit(window.app_handle());
         closing.transition.store(IDLE, Ordering::Release);
         emit_close_resolved(&window, &intent, "cancelled");
     }
@@ -367,6 +379,7 @@ pub(crate) fn desktop_close_resolve(
     };
     match resolution {
         Resolution::Cancelled => {
+            clear_tray_explicit_quit(&app);
             closing.transition.store(IDLE, Ordering::Release);
             emit_close_resolved(&window, &intent, "cancelled");
         }
@@ -423,8 +436,12 @@ fn recover_unavailable_frontend(
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::YesNoCancelCustom("继续使用".into(), RECOVERY_EXIT.into(), "取消".into()))
         .show_with_result(move |result| {
-            if explicit_recovery_exit(&result) { continue_close(app, window, sidecar, state, origin, None); }
-            else { state.transition.store(IDLE, Ordering::Release); }
+            if explicit_recovery_exit(&result) {
+                continue_close(app, window, sidecar, state, origin, None);
+            } else {
+                clear_tray_explicit_quit(&app);
+                state.transition.store(IDLE, Ordering::Release);
+            }
         });
 }
 
@@ -467,6 +484,87 @@ fn deliver_close_intent(
     });
 }
 
+fn run_protected_close(
+    app: AppHandle,
+    window: WebviewWindow,
+    sidecar: SidecarSupervisor,
+    state: Arc<CloseState>,
+    origin: String,
+) {
+    if state.begin().is_err() {
+        if state.updating() {
+            app.dialog()
+                .message(
+                    "正在下载或安装签名更新，请保持应用开启。更新完成或失败后即可关闭或重启应用。",
+                )
+                .parent(&window)
+                .title("更新正在进行")
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::Ok)
+                .show(|_| {});
+        } else {
+            let retry = state
+                .frontend
+                .lock()
+                .ok()
+                .and_then(|mut gate| gate.retry_delivery());
+            if let Some(intent) = retry {
+                deliver_close_intent(app, window, sidecar, state, origin, intent);
+            }
+        }
+        return;
+    }
+    let intent = state
+        .frontend
+        .lock()
+        .ok()
+        .and_then(|mut gate| gate.begin(hex::encode(rand::random::<[u8; 32]>())));
+    if let Some(intent) = intent {
+        deliver_close_intent(app, window, sidecar, state, origin, intent);
+    } else {
+        recover_unavailable_frontend(app, window, sidecar, state, origin);
+    }
+}
+
+pub(crate) fn trigger_graceful_close(app: &AppHandle) {
+    if let Some(window_state) = app.try_state::<Arc<crate::window_state::WindowStateManager>>() {
+        window_state.flush();
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        app.exit(0);
+        return;
+    };
+    let (Some(sidecar), Some(origin), Some(state)) = (
+        app.try_state::<SidecarSupervisor>(),
+        app.try_state::<CredentialOrigin>(),
+        app.try_state::<Arc<CloseState>>(),
+    ) else {
+        let _ = window.close();
+        return;
+    };
+    run_protected_close(
+        app.clone(),
+        window,
+        sidecar.inner().clone(),
+        state.inner().clone(),
+        origin.0.clone(),
+    );
+}
+
+pub(crate) fn should_intercept_close_to_tray(
+    close_to_tray: bool,
+    tray_available: bool,
+    explicit_quit: bool,
+    state: &CloseState,
+) -> bool {
+    crate::tray::should_hide_to_tray(
+        close_to_tray,
+        tray_available,
+        explicit_quit,
+        state.updating(),
+    )
+}
+
 pub fn install_close_handler(
     app: AppHandle,
     window: WebviewWindow,
@@ -476,25 +574,33 @@ pub fn install_close_handler(
     let state = app.state::<Arc<CloseState>>().inner().clone();
     window.clone().on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            if state.begin().is_err() {
-                if state.updating() {
-                    app.dialog()
-                        .message("正在下载或安装签名更新，请保持应用开启。更新完成或失败后即可关闭或重启应用。")
-                        .parent(&window)
-                        .title("更新正在进行")
-                        .kind(MessageDialogKind::Info)
-                        .buttons(MessageDialogButtons::Ok)
-                        .show(|_| {});
-                } else {
-                    let retry = state.frontend.lock().ok().and_then(|mut gate| gate.retry_delivery());
-                    if let Some(intent) = retry { deliver_close_intent(app.clone(), window.clone(), sidecar.clone(), state.clone(), origin.clone(), intent); }
-                }
+            if let Some(window_state) =
+                app.try_state::<Arc<crate::window_state::WindowStateManager>>()
+            {
+                window_state.flush();
+            }
+            let close_to_tray = app
+                .try_state::<Arc<crate::window_state::WindowStateManager>>()
+                .map(|manager| manager.close_to_tray())
+                .unwrap_or(false);
+            let (tray_available, explicit_quit) = app
+                .try_state::<Arc<crate::tray::TrayState>>()
+                .map(|tray| (tray.is_available(), tray.is_explicit_quit_requested()))
+                .unwrap_or((false, false));
+            if should_intercept_close_to_tray(close_to_tray, tray_available, explicit_quit, &state)
+            {
+                api.prevent_close();
+                let _ = window.hide();
                 return;
             }
-            let intent = state.frontend.lock().ok().and_then(|mut gate| gate.begin(hex::encode(rand::random::<[u8; 32]>())));
-            if let Some(intent) = intent { deliver_close_intent(app.clone(), window.clone(), sidecar.clone(), state.clone(), origin.clone(), intent); }
-            else { recover_unavailable_frontend(app.clone(), window.clone(), sidecar.clone(), state.clone(), origin.clone()); }
+            api.prevent_close();
+            run_protected_close(
+                app.clone(),
+                window.clone(),
+                sidecar.clone(),
+                state.clone(),
+                origin.clone(),
+            );
         }
     });
 }
@@ -578,5 +684,27 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn close_to_tray_gating_respects_explicit_quit_and_active_updates() {
+        let state = CloseState::default();
+        assert!(super::should_intercept_close_to_tray(
+            true, true, false, &state
+        ));
+        assert!(!super::should_intercept_close_to_tray(
+            false, true, false, &state
+        ));
+        assert!(!super::should_intercept_close_to_tray(
+            true, false, false, &state
+        ));
+        assert!(!super::should_intercept_close_to_tray(
+            true, true, true, &state
+        ));
+
+        let _update = state.begin_update().unwrap();
+        assert!(!super::should_intercept_close_to_tray(
+            true, true, false, &state
+        ));
     }
 }

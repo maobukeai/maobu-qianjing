@@ -9,11 +9,13 @@ mod runtime_descriptor;
 mod shutdown;
 mod sidecar;
 mod signed_updates;
+mod tray;
 mod win32_layout;
 mod win32_resources;
 mod win32_sync;
 mod win32_window_registry;
 mod window_backdrop;
+mod window_state;
 mod workspaces;
 
 use credentials::CredentialOrigin;
@@ -245,7 +247,7 @@ fn install_panic_hook() {
 }
 
 #[derive(Default)]
-struct RevealRequested(AtomicBool);
+pub(crate) struct RevealRequested(pub(crate) AtomicBool);
 
 fn boxed(error: impl Into<String>) -> Box<dyn Error> {
     io::Error::other(error.into()).into()
@@ -627,6 +629,24 @@ mod tests {
         let content = std::fs::read_to_string(logs.join("desktop-panic.log")).unwrap();
         assert_eq!(content, "line-one\nline-two\n");
     }
+
+    #[test]
+    fn window_backdrop_permission_allows_desktop_window_pref_commands() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let toml =
+            std::fs::read_to_string(manifest_dir.join("permissions/window-backdrop.toml")).unwrap();
+        for cmd in [
+            "set_window_theme",
+            "get_desktop_window_prefs",
+            "set_window_always_on_top",
+            "set_close_to_tray",
+        ] {
+            assert!(
+                toml.contains(&format!("\"{cmd}\"")),
+                "window-backdrop.toml must allow {cmd}"
+            );
+        }
+    }
 }
 
 pub fn run() {
@@ -662,6 +682,7 @@ pub fn run() {
         .manage(RevealRequested::default())
         .manage(pending_external_urls)
         .manage(Arc::new(shutdown::CloseState::default()))
+        .manage(Arc::new(tray::TrayState::default()))
         .manage(Arc::new(win32_sync::SyncController::new()))
         .manage(if isolated_acceptance {
             signed_updates::SignedUpdateState::for_acceptance()
@@ -713,6 +734,9 @@ pub fn run() {
             default_browser::default_browser_unregister,
             default_browser::default_browser_take_pending_urls,
             window_backdrop::set_window_theme,
+            window_state::get_desktop_window_prefs,
+            window_state::set_window_always_on_top,
+            window_state::set_close_to_tray,
             win32_layout::window_list_monitors,
             win32_window_registry::window_list_managed,
             win32_layout::window_arrange,
@@ -905,7 +929,21 @@ pub fn run() {
                 .parse()
                 .map_err(|error| boxed(format!("invalid sidecar URL: {error}")))?;
             let backdrop = window_backdrop::probe_windows_backdrop(isolated_acceptance);
+            app.manage(backdrop);
             let initial_dark = window_backdrop::initial_dark_mode();
+            let monitor_areas: Vec<window_state::MonitorWorkArea> = app
+                .available_monitors()
+                .unwrap_or_default()
+                .iter()
+                .map(window_state::MonitorWorkArea::from_tauri_monitor)
+                .collect();
+            let window_state_manager = Arc::new(window_state::WindowStateManager::load(
+                &workspace_home,
+                isolated_acceptance,
+                &monitor_areas,
+            ));
+            app.manage(Arc::clone(&window_state_manager));
+            let initial_window_state = window_state_manager.snapshot();
             let webview_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .initialization_script(dashboard_script)
                 .initialization_script(backdrop.init_script())
@@ -915,8 +953,8 @@ pub fn run() {
                     "猫步·千境"
                 })
                 .visible(!background)
-                .inner_size(1280.0, 800.0)
-                .min_inner_size(960.0, 640.0)
+                .inner_size(initial_window_state.width, initial_window_state.height)
+                .min_inner_size(window_state::MIN_WIDTH, window_state::MIN_HEIGHT)
                 .on_page_load(move |window, payload| {
                     if !matches!(payload.event(), PageLoadEvent::Finished) {
                         return;
@@ -941,6 +979,17 @@ pub fn run() {
                         window.app_handle().exit(1);
                     }
                 });
+            let webview_builder =
+                if initial_window_state.x.is_none() || initial_window_state.y.is_none() {
+                    webview_builder.center()
+                } else {
+                    webview_builder
+                };
+            let webview_builder = if !isolated_acceptance && initial_window_state.always_on_top {
+                webview_builder.always_on_top(true)
+            } else {
+                webview_builder
+            };
             let webview_builder = if let Some(paths) = &acceptance_paths {
                 webview_builder
                     .data_directory(paths.webview_data.clone())
@@ -998,6 +1047,20 @@ pub fn run() {
             if backdrop != window_backdrop::BackdropKind::None {
                 window_backdrop::apply_backdrop(&window, backdrop, initial_dark);
             }
+            if let (Some(x), Some(y)) = (initial_window_state.x, initial_window_state.y) {
+                let _ = window.set_position(tauri::Position::Physical(
+                    tauri::PhysicalPosition::new(x, y),
+                ));
+            }
+            if !isolated_acceptance && initial_window_state.maximized && !background {
+                let _ = window.maximize();
+            }
+            window_state::install_geometry_tracker(&window, Arc::clone(&window_state_manager));
+            if !isolated_acceptance {
+                if let Err(error) = tray::setup_tray(app.handle(), isolated_acceptance) {
+                    eprintln!("[maobu-desktop] system tray unavailable: {error}");
+                }
+            }
 
             shutdown::install_close_handler(app.handle().clone(), window.clone(), sidecar, origin);
             if app.state::<RevealRequested>().0.load(Ordering::Acquire) {
@@ -1029,6 +1092,9 @@ pub fn run() {
             code: Some(code), ..
         } => exit_code.store(code, Ordering::Release),
         tauri::RunEvent::Exit => {
+            if let Some(window_state) = app.try_state::<Arc<window_state::WindowStateManager>>() {
+                window_state.flush();
+            }
             if let Some(sync) = app.try_state::<Arc<win32_sync::SyncController>>() {
                 let _ = sync.emergency_stop("app_exit");
             }
