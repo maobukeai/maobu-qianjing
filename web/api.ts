@@ -726,6 +726,139 @@ export async function checkProxy(proxy: ProxyCheckInput): Promise<ProxyCheckResu
     }
     return proxyCheckResult(body);
 }
+export type PersonaArchetypeId =
+    | "win-workstation-rtx"
+    | "win-mainstream-office"
+    | "win-gaming-amd"
+    | "mac-apple-silicon"
+    | "mac-retina-studio"
+    | "linux-dev-workstation";
+
+export interface PersonaBlueprintVectors {
+    canvasNoise: boolean;
+    webglMasking: boolean;
+    audioIsolation: boolean;
+    fontMetrics: boolean;
+    clientHintsSync: boolean;
+    webrtcProxyBinding: boolean;
+    mediaVoicesIsolation: boolean;
+    storageQuotaRealism: boolean;
+    seedUniqueInWorkspace: boolean;
+}
+
+export interface PersonaBlueprint {
+    seed: number;
+    seedHex: string;
+    dnaColors: string[];
+    archetype: PersonaArchetypeId;
+    engine: "chromium" | "firefox";
+    runtimeLabel: string;
+    platformOs: "windows" | "macos" | "linux";
+    screen: string;
+    screenWidth: number;
+    screenHeight: number;
+    cores: number;
+    effectiveCores: number;
+    gpuVendor: string;
+    gpuRenderer: string;
+    timezone: string;
+    locale: string;
+    suggestedLocale: string;
+    geoLocaleAligned: boolean;
+    storageQuotaMb: number;
+    vectors: PersonaBlueprintVectors;
+}
+
+export interface PersonaBlueprintPreviewInput {
+    archetype?: PersonaArchetypeId;
+    engine?: "chromium" | "firefox";
+    chromiumRuntime?: "aliasmode" | "cloakbrowser" | "";
+    platformOs?: "windows" | "macos" | "linux" | "";
+    screen?: string;
+    timezone?: string;
+    locale?: string;
+    cores?: number | string;
+    seed?: number | string;
+    excludeSeeds?: number[];
+}
+
+const PERSONA_ARCHETYPE_IDS = new Set<PersonaArchetypeId>([
+    "win-workstation-rtx",
+    "win-mainstream-office",
+    "win-gaming-amd",
+    "mac-apple-silicon",
+    "mac-retina-studio",
+    "linux-dev-workstation",
+]);
+
+function isValidPersonaBlueprint(value: unknown): value is PersonaBlueprint {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const bp = value as Record<string, unknown>;
+    if (!Number.isSafeInteger(bp.seed) || (bp.seed as number) < 1) return false;
+    if (typeof bp.seedHex !== "string" || !bp.seedHex.trim()) return false;
+    if (!Array.isArray(bp.dnaColors) || bp.dnaColors.length < 6 || !bp.dnaColors.every((c) => typeof c === "string")) return false;
+    if (!PERSONA_ARCHETYPE_IDS.has(bp.archetype as PersonaArchetypeId)) return false;
+    if (bp.engine !== "chromium" && bp.engine !== "firefox") return false;
+    if (typeof bp.runtimeLabel !== "string") return false;
+    if (bp.platformOs !== "windows" && bp.platformOs !== "macos" && bp.platformOs !== "linux") return false;
+    if (typeof bp.screen !== "string" || !Number.isFinite(bp.screenWidth) || !Number.isFinite(bp.screenHeight)) return false;
+    if (!Number.isFinite(bp.cores) || !Number.isFinite(bp.effectiveCores)) return false;
+    if (typeof bp.gpuVendor !== "string" || typeof bp.gpuRenderer !== "string") return false;
+    if (typeof bp.timezone !== "string" || typeof bp.locale !== "string" || typeof bp.suggestedLocale !== "string") return false;
+    if (typeof bp.geoLocaleAligned !== "boolean" || !Number.isFinite(bp.storageQuotaMb)) return false;
+    const vectors = bp.vectors as Record<string, unknown> | undefined;
+    if (!vectors || typeof vectors !== "object" || Array.isArray(vectors)) return false;
+    return [
+        "canvasNoise",
+        "webglMasking",
+        "audioIsolation",
+        "fontMetrics",
+        "clientHintsSync",
+        "webrtcProxyBinding",
+        "mediaVoicesIsolation",
+        "storageQuotaRealism",
+        "seedUniqueInWorkspace",
+    ].every((key) => typeof vectors[key] === "boolean");
+}
+
+export async function previewFingerprintBlueprint(
+    input: PersonaBlueprintPreviewInput = {},
+    signal?: AbortSignal,
+): Promise<PersonaBlueprint> {
+    const path = "/ui/api/fingerprints/preview";
+    const payload: Record<string, unknown> = {};
+    if (input.archetype) payload.archetype = input.archetype;
+    if (input.engine) payload.engine = input.engine;
+    if (input.chromiumRuntime) payload.chromiumRuntime = input.chromiumRuntime;
+    if (input.platformOs) payload.platformOs = input.platformOs;
+    if (typeof input.screen === "string" && input.screen.trim()) payload.screen = input.screen.trim();
+    if (typeof input.timezone === "string" && input.timezone.trim()) payload.timezone = input.timezone.trim();
+    if (typeof input.locale === "string" && input.locale.trim()) payload.locale = input.locale.trim();
+    if (input.cores !== undefined && String(input.cores).trim() !== "") {
+        const parsed = Number(input.cores);
+        if (Number.isFinite(parsed) && parsed > 0) payload.cores = Math.trunc(parsed);
+    }
+    if (input.seed !== undefined && String(input.seed).trim() !== "") {
+        const parsed = Number(input.seed);
+        if (Number.isFinite(parsed) && parsed > 0) payload.seed = Math.trunc(parsed);
+    }
+    if (Array.isArray(input.excludeSeeds) && input.excludeSeeds.length > 0) {
+        const clean = input.excludeSeeds.filter((n) => Number.isSafeInteger(n) && n > 0);
+        if (clean.length > 0) payload.excludeSeeds = clean;
+    }
+    const response = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        ...(signal ? { signal } : {}),
+    });
+    const body = await apiJson(response, path);
+    if (!response.ok || body?.ok !== true || !isValidPersonaBlueprint(body.blueprint)) {
+        throw new Error(typeof body?.error === "string" ? body.error : "Fingerprint preview is unavailable.");
+    }
+    return body.blueprint;
+}
+
 export interface NewProfileInput {
     name?: string;
     /** Browser family selected for a new Local profile. */
@@ -745,12 +878,32 @@ export interface NewProfileInput {
     email?: string;
     emailPassword?: string;
     twofa?: string;
+    /** Optional fresh device fingerprint overrides; empty values are never sent. */
+    fingerprintSeed?: number | string;
+    locale?: string;
+    timezone?: string;
+    cores?: number | string;
+    archetype?: PersonaArchetypeId | "";
 }
+
+function hasNonEmptyOptionalField(value: unknown): boolean {
+    if (value === undefined || value === null) return false;
+    if (typeof value === "string") return value.trim().length > 0;
+    return true;
+}
+
 export async function createProfile(input: NewProfileInput): Promise<any> {
+    const { fingerprintSeed, locale, timezone, cores, archetype, ...rest } = input;
+    const payload: Record<string, unknown> = { ...rest };
+    if (hasNonEmptyOptionalField(fingerprintSeed)) payload.fingerprintSeed = typeof fingerprintSeed === "string" ? fingerprintSeed.trim() : fingerprintSeed;
+    if (hasNonEmptyOptionalField(locale)) payload.locale = locale!.trim();
+    if (hasNonEmptyOptionalField(timezone)) payload.timezone = timezone!.trim();
+    if (hasNonEmptyOptionalField(cores)) payload.cores = typeof cores === "string" ? cores.trim() : cores;
+    if (hasNonEmptyOptionalField(archetype)) payload.archetype = archetype;
     const r = await apiFetch("/ui/api/profiles", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
+        body: JSON.stringify(payload),
     });
     return apiJson(r, "/ui/api/profiles");
 }

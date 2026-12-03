@@ -313,6 +313,11 @@ export function useProfileCreateModal({
         emailPassword: form.emailPassword,
         twofa: form.twofa,
         proxy: form.host.trim() ? { type: form.proxyType, host: form.host, port: form.port, user: form.user, pass: form.pass } : null,
+        ...(form.fingerprintSeed.trim() ? { fingerprintSeed: form.fingerprintSeed.trim() } : {}),
+        ...(form.locale.trim() ? { locale: form.locale.trim() } : {}),
+        ...(form.timezone.trim() ? { timezone: form.timezone.trim() } : {}),
+        ...(form.cores.trim() ? { cores: form.cores.trim() } : {}),
+        ...(form.archetype ? { archetype: form.archetype } : {}),
       });
       if (r.ok) {
         await onCreated(form.group);
@@ -582,6 +587,7 @@ export function ProfileCreateModal({
                           platformOs: settings.platformOs,
                           screen: settings.screen,
                           platform: settings.platform,
+                          archetype: "",
                         }));
                         setCreateErr(null);
                       }}
@@ -723,7 +729,37 @@ export function ProfileCreateModal({
                     <ProxyCheckFeedback hasProxy={createHasProxy} state={createProxyCheck} />
                   </ProfileEditorSection>
                   <ProfileEditorSection sectionId="fingerprint">
-                    <FingerprintSettings engine={form.engine} chromiumRuntime={createFingerprintRuntime} screen={form.screen} onScreenChange={(value) => setF("screen", value)} platformOs={form.platformOs} onPlatformOsChange={(value) => setF("platformOs", value)} />
+                    <FingerprintSettings
+                      mode="create"
+                      engine={form.engine}
+                      chromiumRuntime={createFingerprintRuntime}
+                      screen={form.screen}
+                      onScreenChange={(value) => setF("screen", value)}
+                      platformOs={form.platformOs}
+                      onPlatformOsChange={(value) => setF("platformOs", value)}
+                      timezone={form.timezone}
+                      onTimezoneChange={(value) => setF("timezone", value)}
+                      locale={form.locale}
+                      onLocaleChange={(value) => setF("locale", value)}
+                      cores={form.cores}
+                      onCoresChange={(value) => setF("cores", value)}
+                      seed={form.fingerprintSeed}
+                      onSeedChange={(value) => setF("fingerprintSeed", value)}
+                      archetype={form.archetype}
+                      disabled={creating}
+                      onApplyPersona={(patch) => {
+                        if (creating) return;
+                        setForm((previous) => ({
+                          ...previous,
+                          ...(patch.archetype !== undefined ? { archetype: patch.archetype } : {}),
+                          ...(patch.platformOs !== undefined ? { platformOs: patch.platformOs } : {}),
+                          ...(patch.screen !== undefined ? { screen: patch.screen } : {}),
+                          ...(patch.cores !== undefined ? { cores: patch.cores } : {}),
+                          ...(patch.seed !== undefined ? { fingerprintSeed: patch.seed } : {}),
+                          ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
+                        }));
+                      }}
+                    />
                   </ProfileEditorSection>
                 </ProfileEditorLayout>
               </fieldset>
@@ -731,7 +767,19 @@ export function ProfileCreateModal({
             <div className="modal-foot profile-editor-status-footer">
               <ProfileEditorStatus
                 kind="create"
-                createSummary={{ browserLabel: browserLabel(form.engine, createFingerprintRuntime), hasProxy: !!form.host.trim(), manualFingerprint: !!(form.screen.trim() || form.platformOs) }}
+                createSummary={{
+                  browserLabel: browserLabel(form.engine, createFingerprintRuntime),
+                  hasProxy: !!form.host.trim(),
+                  manualFingerprint: !!(
+                    form.screen.trim() ||
+                    form.platformOs ||
+                    form.timezone.trim() ||
+                    form.locale.trim() ||
+                    form.cores.trim() ||
+                    form.fingerprintSeed.trim() ||
+                    form.archetype
+                  ),
+                }}
                 hasValidationError={!!createProxyIssue}
                 hasSaveError={!!createErr}
                 onLocateProblem={locateCreateProblem}

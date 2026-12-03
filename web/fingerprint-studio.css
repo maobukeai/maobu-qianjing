@@ -1,0 +1,549 @@
+/* ============================================================================
+   Fresh Device Persona Studio — Fingerprint Studio
+   Theme-native (light & dark via CSS tokens), zero horizontal overflow at 320px.
+   ========================================================================== */
+
+.fp-summary-dna {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+}
+
+.fp-summary-dna-bar {
+  display: inline-flex;
+  align-items: stretch;
+  width: 48px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  flex: 0 0 auto;
+}
+
+.fp-summary-dna-bar > span {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.fp-summary-dna-hash {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  padding: 1px 6px;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fp-summary-dna-warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-pill);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  color: var(--warn-ink);
+  flex: 0 0 auto;
+}
+
+/* Studio root container ----------------------------------------------------- */
+
+.fp-studio {
+  container: fp-studio / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 2.5%, var(--surface));
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Header & DNA spectrum bar ------------------------------------------------- */
+
+.fp-studio-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--sh-xs);
+  min-width: 0;
+}
+
+.fp-studio-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fp-studio-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.fp-studio-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.fp-studio-id-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fp-studio-hash {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-studio-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.fp-studio-mode-pill.is-locked {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.fp-studio-mode-pill.is-aligned {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+
+.fp-roll-btn {
+  flex: 0 0 auto;
+  max-width: 100%;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 11px;
+  white-space: normal;
+  text-align: center;
+}
+
+.fp-roll-btn .icon.is-spinning {
+  animation: fp-studio-spin 0.8s linear infinite;
+}
+
+@keyframes fp-studio-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.fp-dna-track {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fp-dna-spectrum {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  height: 18px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+}
+
+.fp-dna-swatch {
+  border-radius: 4px;
+  min-width: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  transition: transform 0.16s var(--ease);
+}
+
+.fp-dna-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.fp-dna-status {
+  color: var(--accent-ink);
+  font-weight: 550;
+}
+
+/* 6-Archetype Device Capsule Selector --------------------------------------- */
+
+.fp-studio-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fp-studio-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.fp-studio-section-meta {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-archetype-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  min-width: 0;
+}
+
+.fp-archetype-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: start;
+  min-width: 0;
+  width: 100%;
+  transition: border-color 0.14s var(--ease), background-color 0.14s var(--ease), box-shadow 0.14s var(--ease), transform 0.1s var(--ease);
+}
+
+.fp-archetype-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+  box-shadow: var(--sh-ctl);
+}
+
+.fp-archetype-card:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.fp-archetype-card.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.fp-archetype-card:disabled {
+  opacity: 0.55;
+}
+
+.fp-archetype-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.fp-archetype-name {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+  line-height: 1.3;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fp-archetype-card.is-active .fp-archetype-name {
+  color: var(--accent-ink);
+}
+
+.fp-archetype-os {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.fp-archetype-card.is-active .fp-archetype-os {
+  border-color: var(--accent-line);
+  background: var(--surface);
+  color: var(--accent-ink);
+}
+
+.fp-archetype-specs {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hardware Persona Summary Card --------------------------------------------- */
+
+.fp-hardware-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.fp-hw-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.fp-hw-item.is-wide {
+  grid-column: 1 / -1;
+}
+
+.fp-hw-label {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.fp-hw-value {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-hw-value.is-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+/* Geo-Locale Guard Banner --------------------------------------------------- */
+
+.fp-geo-guard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-md);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  min-width: 0;
+}
+
+.fp-geo-guard-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fp-geo-guard-copy .icon {
+  color: var(--warn);
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+
+.fp-geo-guard-copy strong {
+  font-weight: 650;
+}
+
+.fp-geo-guard-action {
+  flex: 0 0 auto;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+}
+
+/* 9-Vector Anti-Correlation Shield Matrix ----------------------------------- */
+
+.fp-shield-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.fp-shield-count {
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--success-line);
+  background: var(--success-soft);
+  color: var(--success-ink);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-shield-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
+.fp-shield-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.25;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fp-shield-badge.is-active {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+
+.fp-shield-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--muted);
+  flex: 0 0 auto;
+}
+
+.fp-shield-badge.is-active .fp-shield-dot {
+  background: var(--success);
+}
+
+/* Responsive container breakpoints (zero overflow down to 320px) ------------ */
+
+@container fp-studio (max-width: 500px) {
+  .fp-archetype-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fp-shield-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container fp-studio (max-width: 310px) {
+  .fp-studio {
+    padding: 10px;
+    gap: 10px;
+  }
+  .fp-archetype-grid,
+  .fp-hardware-card,
+  .fp-shield-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fp-roll-btn,
+  .fp-geo-guard-action {
+    width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .fp-summary-dna-bar {
+    width: 34px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-roll-btn .icon.is-spinning {
+    animation: none;
+  }
+  .fp-dna-swatch,
+  .fp-archetype-card {
+    transition: none;
+  }
+}

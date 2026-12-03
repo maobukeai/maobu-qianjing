@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { addProfileCookies, extractSessionTokenInput, fetchAppMode, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile } from "./api.ts";
+import { addProfileCookies, createProfile, extractSessionTokenInput, fetchAppMode, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, previewFingerprintBlueprint, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile, type PersonaBlueprint } from "./api.ts";
 import { deleteProfiles } from "./api.ts";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; setStandaloneSessionToken(null); });
@@ -389,4 +389,132 @@ test("standalone session token extracts URLs/raw tokens, attaches X-Maobu-Sessio
   } finally {
     unsubscribe();
   }
+});
+
+test("previewFingerprintBlueprint posts to /ui/api/fingerprints/preview and validates the blueprint", async () => {
+  const blueprint: PersonaBlueprint = {
+    seed: 0x34f2c819,
+    seedHex: "34F2C819",
+    dnaColors: ["#2563EB", "#7C3AED", "#DB2777", "#EA580C", "#059669", "#0891B2"],
+    archetype: "win-workstation-rtx",
+    engine: "chromium",
+    runtimeLabel: "Chromium 155 Native",
+    platformOs: "windows",
+    screen: "2560x1440",
+    screenWidth: 2560,
+    screenHeight: 1440,
+    cores: 16,
+    effectiveCores: 16,
+    gpuVendor: "Google Inc. (NVIDIA)",
+    gpuRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    timezone: "America/New_York",
+    locale: "en-US",
+    suggestedLocale: "en-US",
+    geoLocaleAligned: true,
+    storageQuotaMb: 65536,
+    vectors: {
+      canvasNoise: true,
+      webglMasking: true,
+      audioIsolation: true,
+      fontMetrics: true,
+      clientHintsSync: true,
+      webrtcProxyBinding: true,
+      mediaVoicesIsolation: true,
+      storageQuotaRealism: true,
+      seedUniqueInWorkspace: true,
+    },
+  };
+  let requestedPath: RequestInfo | URL | undefined;
+  let sentBody: Record<string, unknown> | undefined;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requestedPath = input;
+    sentBody = JSON.parse(String(init?.body));
+    return Response.json({ ok: true, blueprint });
+  }) as unknown as typeof fetch;
+
+  const result = await previewFingerprintBlueprint({
+    archetype: "win-workstation-rtx",
+    engine: "chromium",
+    chromiumRuntime: "aliasmode",
+    platformOs: "windows",
+    screen: "2560x1440",
+    cores: "16",
+    excludeSeeds: [777],
+  });
+  expect(requestedPath).toBe("/ui/api/fingerprints/preview");
+  expect(sentBody).toEqual({
+    archetype: "win-workstation-rtx",
+    engine: "chromium",
+    chromiumRuntime: "aliasmode",
+    platformOs: "windows",
+    screen: "2560x1440",
+    cores: 16,
+    excludeSeeds: [777],
+  });
+  expect(result).toEqual(blueprint);
+
+  globalThis.fetch = (async () => Response.json({ ok: true, blueprint: { seed: 0 } })) as unknown as typeof fetch;
+  await expect(previewFingerprintBlueprint()).rejects.toThrow("Fingerprint preview is unavailable.");
+
+  globalThis.fetch = (async () => Response.json({ ok: false, error: "Preview unavailable" }, { status: 503 })) as unknown as typeof fetch;
+  await expect(previewFingerprintBlueprint()).rejects.toThrow("Preview unavailable");
+});
+
+test("createProfile omits empty optional persona fields and forwards explicit values", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true, id: "p_new" });
+  }) as unknown as typeof fetch;
+
+  await createProfile({
+    name: "Default draft",
+    engine: "chromium",
+    group: "",
+    platform: "",
+    screen: "",
+    customNo: "",
+    username: "",
+    password: "",
+    email: "",
+    emailPassword: "",
+    twofa: "",
+    proxy: null,
+    fingerprintSeed: "",
+    locale: "   ",
+    timezone: "",
+    cores: "",
+    archetype: "",
+  });
+
+  expect(Object.keys(bodies[0]!).sort()).toEqual([
+    "customNo", "email", "emailPassword", "engine", "group", "name",
+    "password", "platform", "proxy", "screen", "twofa", "username",
+  ]);
+
+  await createProfile({
+    name: "Custom persona",
+    engine: "chromium",
+    screen: "2560x1440",
+    platformOs: "windows",
+    fingerprintSeed: "12345678",
+    locale: "ja-JP",
+    timezone: "Asia/Tokyo",
+    cores: "16",
+    archetype: "win-workstation-rtx",
+    proxy: null,
+  });
+
+  expect(bodies[1]).toEqual({
+    name: "Custom persona",
+    engine: "chromium",
+    screen: "2560x1440",
+    platformOs: "windows",
+    fingerprintSeed: "12345678",
+    locale: "ja-JP",
+    timezone: "Asia/Tokyo",
+    cores: "16",
+    archetype: "win-workstation-rtx",
+    proxy: null,
+  });
 });

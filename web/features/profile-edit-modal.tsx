@@ -11,6 +11,7 @@ import {
   updateProfile,
   type EditProfile,
   type Extension,
+  type PersonaArchetypeId,
   type ProxyCheckInput,
   type UiProfile,
 } from "../api.ts";
@@ -673,6 +674,7 @@ export function ProfileEditModal({
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheMsg, setCacheMsg] = useState<string | null>(null);
   const [cacheErr, setCacheErr] = useState<string | null>(null);
+  const [editArchetype, setEditArchetype] = useState<PersonaArchetypeId | "">("");
   const policyTargetIdRef = useRef<string | null>(null);
   policyTargetIdRef.current = editId;
 
@@ -691,6 +693,7 @@ export function ProfileEditModal({
     setCacheBusy(false);
     setCacheMsg(null);
     setCacheErr(null);
+    setEditArchetype("");
   }, [editId]);
 
   const loadResourcePolicy = async (targetId: string) => {
@@ -1040,13 +1043,15 @@ export function ProfileEditModal({
                     <ProfileEditorSection sectionId="fingerprint">
                       {editEngine && (
                         <FingerprintSettings
+                          mode="edit"
                           allowAutomaticScreen={false}
                           feedback={editFieldFeedback}
                           engine={editEngine}
                           chromiumRuntime={editChromiumRuntime}
                           screen={editForm.resolution ?? ""}
                           onScreenChange={(value) => setEF("resolution", value)}
-                          platformOs={editForm.platformOs ?? ""} onPlatformOsChange={editEngine === "chromium" ? (value) => setEF("platformOs", value) : undefined}
+                          platformOs={editForm.platformOs ?? ""}
+                          onPlatformOsChange={editEngine === "chromium" ? (value) => setEF("platformOs", value) : undefined}
                           timezone={editForm.timezone ?? ""}
                           onTimezoneChange={(value) => setEF("timezone", value)}
                           locale={editForm.locale ?? ""}
@@ -1055,8 +1060,24 @@ export function ProfileEditModal({
                           onCoresChange={(value) => setEF("cores", value)}
                           seed={editForm.fingerprintSeed ?? ""}
                           onSeedChange={(value) => setEF("fingerprintSeed", value)}
+                          archetype={editArchetype}
+                          onApplyPersona={(patch) => {
+                            if (editSaveInFlight.current || timezoneBusy) return;
+                            if (patch.archetype !== undefined) setEditArchetype(patch.archetype);
+                            setEditForm((form) => ({
+                              ...form,
+                              ...(patch.platformOs !== undefined && editEngine === "chromium" ? { platformOs: patch.platformOs } : {}),
+                              ...(patch.screen !== undefined ? { resolution: patch.screen } : {}),
+                              ...(patch.cores !== undefined ? { cores: patch.cores } : {}),
+                              ...(patch.seed !== undefined ? { fingerprintSeed: patch.seed } : {}),
+                              ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
+                            }));
+                          }}
                           disabled={editSaving || timezoneBusy}
-                          onUndo={() => setEditForm((form) => ({ ...form, ...editInitialFingerprint }))}
+                          onUndo={() => {
+                            setEditArchetype("");
+                            setEditForm((form) => ({ ...form, ...editInitialFingerprint }));
+                          }}
                           hardware={editHardware}
                         />
                       )}

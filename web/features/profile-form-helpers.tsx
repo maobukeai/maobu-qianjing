@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { EditProfile, ProxyCheckResult, RuntimeDownload, UiProfile } from "../api.ts";
+import type { EditProfile, PersonaArchetypeId, ProxyCheckResult, RuntimeDownload, UiProfile } from "../api.ts";
 import type { InspectionEditField } from "../environment-inspection.tsx";
+import { FingerprintStudio, FingerprintSummaryDna, type FingerprintStudioApplyPayload } from "../fingerprint-studio.tsx";
 import { useTranslation } from "../i18n.tsx";
 import type { FormChromiumRuntime } from "../profile-creation-runtime.ts";
 import type { ProfileEditorBrowserLabel } from "../profile-editor-status.tsx";
@@ -393,6 +394,7 @@ export function validEditDetail(value: unknown, id: string): value is EditProfil
 }
 
 export function FingerprintSettings({
+  mode,
   engine,
   chromiumRuntime,
   screen,
@@ -407,12 +409,15 @@ export function FingerprintSettings({
   onCoresChange,
   seed,
   onSeedChange,
+  archetype,
+  onApplyPersona,
   disabled = false,
   allowAutomaticScreen = true,
   onUndo,
   hardware,
   feedback,
 }: {
+  mode?: "create" | "edit";
   engine: "chromium" | "firefox";
   chromiumRuntime?: string;
   screen: string;
@@ -427,6 +432,8 @@ export function FingerprintSettings({
   onCoresChange?: (value: string) => void;
   seed?: string;
   onSeedChange?: (value: string) => void;
+  archetype?: PersonaArchetypeId | "";
+  onApplyPersona?: (patch: FingerprintStudioApplyPayload) => void;
   disabled?: boolean;
   allowAutomaticScreen?: boolean;
   onUndo?: () => void;
@@ -437,11 +444,40 @@ export function FingerprintSettings({
   };
 }) {
   const { t } = useTranslation();
+  const resolvedMode = mode ?? (allowAutomaticScreen ? "create" : "edit");
   return (
     <details className="fingerprint-settings">
       <summary>
         <span>{t("Customize")}</span>
+        <FingerprintSummaryDna seed={seed} timezone={timezone} locale={locale} />
       </summary>
+      <FingerprintStudio
+        mode={resolvedMode}
+        engine={engine}
+        chromiumRuntime={chromiumRuntime}
+        platformOs={platformOs}
+        screen={screen}
+        timezone={timezone}
+        locale={locale}
+        cores={cores}
+        seed={seed}
+        archetype={archetype}
+        hardware={hardware}
+        disabled={disabled}
+        allowPlatformOsChange={!!onPlatformOsChange}
+        onApplyPersona={(patch) => {
+          if (onApplyPersona) {
+            onApplyPersona(patch);
+            return;
+          }
+          if (patch.platformOs !== undefined && onPlatformOsChange) onPlatformOsChange(patch.platformOs);
+          if (patch.screen !== undefined) onScreenChange(patch.screen);
+          if (patch.cores !== undefined && onCoresChange) onCoresChange(patch.cores);
+          if (patch.seed !== undefined && onSeedChange) onSeedChange(patch.seed);
+          if (patch.locale !== undefined && onLocaleChange) onLocaleChange(patch.locale);
+        }}
+        onAlignLocale={onLocaleChange}
+      />
       <div className="fingerprint-grid">
         <label className="fld">
           <span>{t("Screen")}</span>
@@ -494,7 +530,14 @@ export function FingerprintSettings({
         {onSeedChange && (
           <label className="fld">
             <span>{t("Fingerprint seed")}</span>
-            <input {...editorFieldAttributes(feedback?.("fingerprintSeed"))} value={seed ?? ""} disabled={disabled} inputMode="numeric" onChange={(event) => onSeedChange(event.target.value)} />
+            <input
+              {...editorFieldAttributes(feedback?.("fingerprintSeed"))}
+              value={seed ?? ""}
+              disabled={disabled}
+              inputMode="numeric"
+              placeholder={allowAutomaticScreen ? t("Automatic · unique 32-bit seed") : undefined}
+              onChange={(event) => onSeedChange(event.target.value)}
+            />
           </label>
         )}
         {AUTOMATIC_FINGERPRINT_FIELDS.filter(
@@ -511,11 +554,11 @@ export function FingerprintSettings({
         })}
         <div className="hint">{t("We recommend keeping every setting automatic. Custom values can make the browser look inconsistent, easier to detect, and can trigger account checks.")}</div>
         <div className="hint">
-          {onTimezoneChange
+          {resolvedMode === "edit" && onTimezoneChange
             ? `${t("Leave timezone or CPU blank for automatic settings. Screen size and fingerprint seed need explicit values; a blank language keeps the saved language. A timezone you type stays when the proxy changes.")}${chromiumRuntime && cores ? ` ${t("Chromium shows at most the processor count of the computer it runs on.")}` : ""}`
             : engine === "firefox"
               ? t("Firefox uses its native profile. CDP, PDF, and Chrome extensions are unavailable.")
-              : t("The browser keeps the locked values coordinated. Screen and operating system are the only fingerprint settings you can override.")}
+              : t("The browser keeps the locked values coordinated. Pick a device archetype above or leave fields blank for automatic generation.")}
         </div>
         {onUndo && (
           <button type="button" className="btn ghost" disabled={disabled} onClick={onUndo}>
@@ -554,6 +597,11 @@ export const BLANK_FORM = {
   pass: "",
   screen: "",
   platformOs: "",
+  timezone: "",
+  locale: "",
+  cores: "",
+  fingerprintSeed: "",
+  archetype: "" as PersonaArchetypeId | "",
   customNo: "",
   username: "",
   password: "",
