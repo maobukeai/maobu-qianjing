@@ -209,3 +209,80 @@ test("a late settings read cannot overwrite a successful save or feed stale valu
   expect((await api.fetchSettingsShared()).updates.channel).toBe("beta");
   expect(reads).toBe(2);
 });
+
+test("runtime verify, install, and download control helpers send expected payloads and validate responses", async () => {
+  const verifiedInventory = {
+    host: { platform: "win32", arch: "x64" },
+    defaultRuntime: "aliasmode-chromium",
+    chromiumDefault: "aliasmode-chromium",
+    checked: true,
+    runtimes: [
+      { id: "aliasmode-chromium", pinnedVersion: "155.0.8059.85-aliasmode.5", hostSupported: true, source: "managed", cache: "verified", sizeBytes: 203_500_000 },
+      { id: "cloakbrowser", pinnedVersion: "146.0.7680.177.5", hostSupported: true, source: "managed", cache: "corrupted", sizeBytes: 120_000 },
+      { id: "aliasmode-firefox", pinnedVersion: "156.0.1-beta.36", hostSupported: true, source: "managed", cache: "missing" },
+    ],
+  };
+
+  const calls: Array<{ path: string; method?: string; body?: string; header?: string | null }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const headers = new Headers(init?.headers);
+    calls.push({ path, method: init?.method, body: typeof init?.body === "string" ? init.body : undefined, header: headers.get("X-Maobu-Settings") });
+    if (path === "/ui/api/settings/runtimes/verify") {
+      return Response.json({ ok: true, inventory: verifiedInventory });
+    }
+    if (path === "/ui/api/settings/runtimes/install") {
+      return Response.json({
+        ok: true,
+        started: true,
+        id: "aliasmode-firefox",
+        downloads: [{ runtime: "firefox", receivedBytes: 0, totalBytes: 1000, status: "downloading" }],
+      }, { status: 202 });
+    }
+    if (path === "/ui/api/runtime-downloads/pause") {
+      return Response.json({
+        ok: true,
+        count: 1,
+        downloads: [{ runtime: "firefox", receivedBytes: 500, totalBytes: 1000, status: "paused" }],
+      });
+    }
+    return Response.json({ ok: false, error: "Not found" }, { status: 404 });
+  }) as typeof fetch;
+
+  const verified = await api.verifyBrowserRuntimeCache("aliasmode-chromium");
+  expect(verified.runtimes[0]?.cache).toBe("verified");
+  expect(verified.runtimes[1]?.cache).toBe("corrupted");
+  expect(calls[0]).toEqual({
+    path: "/ui/api/settings/runtimes/verify",
+    method: "POST",
+    body: JSON.stringify({ id: "aliasmode-chromium" }),
+    header: "1",
+  });
+
+  const installed = await api.installBrowserRuntime("aliasmode-firefox");
+  expect(installed.started).toBe(true);
+  expect(installed.id).toBe("aliasmode-firefox");
+  expect(installed.downloads).toHaveLength(1);
+  expect(calls[1]).toEqual({
+    path: "/ui/api/settings/runtimes/install",
+    method: "POST",
+    body: JSON.stringify({ id: "aliasmode-firefox" }),
+    header: "1",
+  });
+
+  const paused = await api.controlRuntimeDownload("pause", "firefox");
+  expect(paused.count).toBe(1);
+  expect(paused.downloads[0]?.status).toBe("paused");
+  expect(calls[2]).toEqual({
+    path: "/ui/api/runtime-downloads/pause",
+    method: "POST",
+    body: JSON.stringify({ runtime: "firefox" }),
+    header: null,
+  });
+
+  // Incomplete or invalid payloads are rejected strictly.
+  response({ ok: true, started: true, id: "aliasmode-chromium", downloads: [] });
+  await expect(api.installBrowserRuntime("aliasmode-firefox")).rejects.toThrow("incomplete");
+  response({ ok: true, count: -1, downloads: [] });
+  await expect(api.controlRuntimeDownload("cancel", "aliasmode")).rejects.toThrow("incomplete");
+});

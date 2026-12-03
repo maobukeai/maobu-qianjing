@@ -5,7 +5,11 @@ import { createConnection, isIPv6 } from "node:net";
 import { homedir, release as osRelease, type as osType, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { managedChromiumLocation } from "./aliasmode-chromium.ts";
+import {
+  aliasmodeChromiumArchive,
+  cloakBrowserExecutableSha256,
+  managedChromiumLocation,
+} from "./aliasmode-chromium.ts";
 import { FIREFOX_RUNTIME_BUILDS, firefoxInstallDirectoryPrefix, type FirefoxRuntimeBuild } from "./firefox-install.ts";
 import { FIREFOX_MANAGED_RECORD, firefoxManagedDirectory } from "./firefox-managed.ts";
 import { getIntegrationInfo, type IntegrationInfo, type IntegrationInfoOptions } from "../agent/integration-info.ts";
@@ -59,7 +63,12 @@ export interface ClientDesktopProbeInput {
   webview2Version?: string | null;
   webview2Channel?: string | null;
   webview2Available?: boolean;
+  logicalCpus?: number | null;
+  backdropKind?: string | null;
+  monitorCount?: number | null;
 }
+
+export type DesktopDiagnosticProbe = ClientDesktopProbeInput;
 
 export interface SystemDiagnosticReport {
   version: 1;
@@ -381,7 +390,10 @@ async function resolveManagedExecutablePath(
     const candidate = join(root, loc.directory, ...loc.executable.split("/"));
     const info = await lstat(candidate).catch(() => null);
     if (!info || info.isSymbolicLink() || !info.isFile()) return null;
-    return { path: candidate };
+    const expectedSha256 = id === "aliasmode-chromium"
+      ? aliasmodeChromiumArchive(deployment.platform).executableSha256
+      : cloakBrowserExecutableSha256(deployment.platform, deployment.arch);
+    return { path: candidate, ...(expectedSha256 ? { expectedSha256 } : {}) };
   }
   if (id === "aliasmode-firefox") {
     const build: FirefoxRuntimeBuild | undefined = FIREFOX_RUNTIME_BUILDS.find(
@@ -451,6 +463,11 @@ function sanitizeClientProbe(raw: ClientDesktopProbeInput | null | undefined): C
     const trimmed = value.trim().slice(0, maxLen);
     return trimmed ? trimmed : undefined;
   };
+  const safePositiveInt = (value: unknown, max: number): number | undefined =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max ? value : undefined;
+  const logicalCpus = safePositiveInt(raw.logicalCpus, 4096);
+  const backdropKind = safeString(raw.backdropKind, 32);
+  const monitorCount = safePositiveInt(raw.monitorCount, 64);
   return {
     platform: safeString(raw.platform, 24),
     arch: safeString(raw.arch, 24),
@@ -460,6 +477,27 @@ function sanitizeClientProbe(raw: ClientDesktopProbeInput | null | undefined): C
     webview2Version: raw.webview2Version === null ? null : safeString(raw.webview2Version, 64) ?? null,
     webview2Channel: raw.webview2Channel === null ? null : safeString(raw.webview2Channel, 32) ?? null,
     webview2Available: typeof raw.webview2Available === "boolean" ? raw.webview2Available : undefined,
+    ...(logicalCpus !== undefined ? { logicalCpus } : {}),
+    ...(backdropKind !== undefined ? { backdropKind } : {}),
+    ...(monitorCount !== undefined ? { monitorCount } : {}),
+  };
+}
+
+function formatProbeHardwareSuffix(probe: ClientDesktopProbeInput): string {
+  const parts: string[] = [];
+  if (probe.backdropKind) parts.push(`Backdrop ${probe.backdropKind}`);
+  if (typeof probe.logicalCpus === "number") parts.push(`${probe.logicalCpus} logical CPUs`);
+  if (typeof probe.monitorCount === "number") {
+    parts.push(`${probe.monitorCount} ${probe.monitorCount === 1 ? "monitor" : "monitors"}`);
+  }
+  return parts.length ? ` · ${parts.join(" · ")}` : "";
+}
+
+function probeHardwareDetails(probe: ClientDesktopProbeInput): Record<string, unknown> {
+  return {
+    ...(typeof probe.logicalCpus === "number" ? { logicalCpus: probe.logicalCpus } : {}),
+    ...(probe.backdropKind ? { backdropKind: probe.backdropKind } : {}),
+    ...(typeof probe.monitorCount === "number" ? { monitorCount: probe.monitorCount } : {}),
   };
 }
 
@@ -480,15 +518,17 @@ async function checkWebView2AndOs(options: SystemDiagnosticsOptions): Promise<Di
 
   if (probe) {
     const isWindows = (probe.platform ?? process.platform) === "windows" || process.platform === "win32";
+    const hardwareSuffix = formatProbeHardwareSuffix(probe);
+    const hardwareDetails = probeHardwareDetails(probe);
     if (isWindows) {
       if (probe.webview2Available && probe.webview2Version) {
         return {
           id: "webview2_os",
           title: "WebView2 & Operating System",
           status: "pass",
-          summary: `${probe.osName ?? "Windows"}${probe.osVersion ? ` ${probe.osVersion}` : ""} · WebView2 ${probe.webview2Version}`,
+          summary: `${probe.osName ?? "Windows"}${probe.osVersion ? ` ${probe.osVersion}` : ""} · WebView2 ${probe.webview2Version}${hardwareSuffix}`,
           durationMs: Math.round(performance.now() - started),
-          details: { ...hostOs, desktopProbe: probe },
+          details: { ...hostOs, ...hardwareDetails, desktopProbe: probe },
         };
       }
       return {
@@ -497,7 +537,7 @@ async function checkWebView2AndOs(options: SystemDiagnosticsOptions): Promise<Di
         status: "fail",
         summary: "Microsoft Edge WebView2 Runtime was not detected in the Windows registry.",
         durationMs: Math.round(performance.now() - started),
-        details: { ...hostOs, desktopProbe: probe },
+        details: { ...hostOs, ...hardwareDetails, desktopProbe: probe },
         recommendations: ["Install or repair Microsoft Edge WebView2 Runtime (Evergreen)."],
       };
     }
@@ -505,9 +545,9 @@ async function checkWebView2AndOs(options: SystemDiagnosticsOptions): Promise<Di
       id: "webview2_os",
       title: "WebView2 & Operating System",
       status: "pass",
-      summary: `${probe.osName ?? hostOs.osType} (${probe.arch ?? hostOs.arch})`,
+      summary: `${probe.osName ?? hostOs.osType} (${probe.arch ?? hostOs.arch})${hardwareSuffix}`,
       durationMs: Math.round(performance.now() - started),
-      details: { ...hostOs, desktopProbe: probe, webview2Applicable: false },
+      details: { ...hostOs, ...hardwareDetails, desktopProbe: probe, webview2Applicable: false },
     };
   }
 

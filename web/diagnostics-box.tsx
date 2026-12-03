@@ -1,14 +1,16 @@
 import * as React from "react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   exportDiagnosticsBundle,
   runDiagnosticsCheck,
   triggerBlobDownload,
+  type DesktopDiagnosticProbe,
   type DiagnosticCheckResult,
   type DiagnosticStatus,
   type DiagnosticsSnapshot,
   type SystemDiagnosticReport,
 } from "./diagnostics-api.ts";
+import { copyPlainText } from "./features/copy-field.tsx";
 import { useTranslation } from "./i18n.tsx";
 import { AppIcon } from "./ui-primitives.tsx";
 import "./diagnostics-box.css";
@@ -16,6 +18,79 @@ import "./diagnostics-box.css";
 export interface DiagnosticsBoxProps {
   /** Optional callback notified after a diagnostic run completes (e.g. onboarding checklist). */
   onDiagnosticsRun?: (report: SystemDiagnosticReport) => void;
+}
+
+function sanitizeMarkdownCell(value: string): string {
+  return value.replace(/\r?\n/g, " ").replace(/\|/g, "\\|").trim();
+}
+
+/**
+ * Formats an already-redacted diagnostic report into a compact Markdown summary
+ * safe to paste into GitHub issues or support chats (never containing paths,
+ * usernames, IPs, cookies, or secrets).
+ */
+export function formatRedactedDiagnosticMarkdown(report: SystemDiagnosticReport): string {
+  const osCheck = report.checks.find((check) => check.id === "webview2_os");
+  const details = osCheck?.details ?? {};
+  const probe = (details.desktopProbe && typeof details.desktopProbe === "object"
+    ? details.desktopProbe
+    : null) as DesktopDiagnosticProbe | null;
+
+  const osName = typeof probe?.osName === "string" ? probe.osName : typeof details.osName === "string" ? details.osName : null;
+  const osVersion = typeof probe?.osVersion === "string" ? probe.osVersion : null;
+  const webview2Version = typeof probe?.webview2Version === "string" ? probe.webview2Version : null;
+  const backdropKind = typeof probe?.backdropKind === "string"
+    ? probe.backdropKind
+    : typeof details.backdropKind === "string"
+      ? details.backdropKind
+      : null;
+  const logicalCpus = typeof probe?.logicalCpus === "number"
+    ? probe.logicalCpus
+    : typeof details.logicalCpus === "number"
+      ? details.logicalCpus
+      : null;
+  const monitorCount = typeof probe?.monitorCount === "number"
+    ? probe.monitorCount
+    : typeof details.monitorCount === "number"
+      ? details.monitorCount
+      : null;
+
+  const envParts: string[] = [];
+  if (osName) envParts.push(osVersion ? `${osName} ${osVersion}` : osName);
+  if (webview2Version) envParts.push(`WebView2 ${webview2Version}`);
+  if (backdropKind) envParts.push(`Backdrop ${backdropKind}`);
+  if (logicalCpus !== null) envParts.push(`${logicalCpus} logical CPUs`);
+  if (monitorCount !== null) envParts.push(`${monitorCount} ${monitorCount === 1 ? "monitor" : "monitors"}`);
+
+  const lines: string[] = [
+    "# Maobu Browser — Redacted System Diagnostics",
+    "",
+    `- **App version**: v${report.appVersion}`,
+    `- **Generated at**: ${report.generatedAt}`,
+    `- **Host**: ${report.platform} / ${report.arch} (${report.desktopAvailable ? "desktop" : "standalone"})`,
+    ...(envParts.length ? [`- **Environment**: ${envParts.join(" · ")}`] : []),
+    `- **Overall status**: ${report.overallStatus.toUpperCase()} (Pass: ${report.summary.pass}, Warn: ${report.summary.warn}, Fail: ${report.summary.fail}, Skipped: ${report.summary.skipped})`,
+    "",
+    "## Checks",
+    "",
+    "| Check | Status | Duration | Summary |",
+    "| --- | --- | --- | --- |",
+  ];
+
+  for (const check of report.checks) {
+    lines.push(
+      `| ${sanitizeMarkdownCell(check.title)} | ${check.status.toUpperCase()} | ${check.durationMs} ms | ${sanitizeMarkdownCell(check.summary)} |`,
+    );
+  }
+
+  const recommendations = report.checks.flatMap((check) =>
+    (check.recommendations ?? []).map((rec) => `- **${check.title}**: ${rec.replace(/\r?\n/g, " ").trim()}`),
+  );
+  if (recommendations.length) {
+    lines.push("", "## Recommendations", "", ...recommendations);
+  }
+
+  return lines.join("\n");
 }
 
 function statusBadgeLabel(status: DiagnosticStatus, t: (key: string) => string): string {
@@ -42,10 +117,36 @@ export function DiagnosticsBox({ onDiagnosticsRun }: DiagnosticsBoxProps) {
   const [exporting, setExporting] = useState<"zip" | "json" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [expandedChecks, setExpandedChecks] = useState<Record<string, boolean>>({});
   const operation = useRef(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busy = running || exporting !== null;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const handleCopySummary = async () => {
+    if (!report) return;
+    setError(null);
+    try {
+      await copyPlainText(formatRedactedDiagnosticMarkdown(report));
+      setCopiedSummary(true);
+      setExportNotice(t("Copied redacted summary"));
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => {
+        setCopiedSummary(false);
+        copyTimer.current = null;
+      }, 2000);
+    } catch {
+      setCopiedSummary(false);
+      setError("Could not copy redacted summary.");
+    }
+  };
 
   const handleRun = async () => {
     if (operation.current) return;
@@ -178,6 +279,17 @@ export function DiagnosticsBox({ onDiagnosticsRun }: DiagnosticsBoxProps) {
                 <AppIcon name="import" className="sm" />
                 {exporting === "json" ? t("Exporting JSON…") : "JSON"}
               </button>
+              {report && (
+                <button
+                  type="button"
+                  className={`btn diag-copy-summary-btn${copiedSummary ? " is-copied" : ""}`}
+                  aria-disabled={busy || undefined}
+                  onClick={() => void handleCopySummary()}
+                >
+                  <AppIcon name={copiedSummary ? "check" : "copy"} className="sm" />
+                  {copiedSummary ? t("Copied redacted summary") : t("Copy redacted summary")}
+                </button>
+              )}
             </div>
             <label className="diag-option">
               <input type="checkbox" checked={includeLogs} disabled={busy} onChange={(event) => setIncludeLogs(event.target.checked)} />

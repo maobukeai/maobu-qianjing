@@ -25,6 +25,11 @@
 
 .diag-controls .btn .icon { flex: 0 0 auto; }
 .diag-controls .btn[aria-disabled="true"] { opacity: .62; cursor: wait; }
+.diag-copy-summary-btn.is-copied {
+  color: var(--success-ink);
+  border-color: var(--success-line);
+  background: var(--success-soft);
+}
 .diag-run-controls { gap: 8px 14px; }
 
 .diag-option {

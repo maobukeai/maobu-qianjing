@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { StatePaths } from "./paths.ts";
 import type { ProfileStore } from "./store.ts";
 import type { Launcher } from "./launcher.ts";
@@ -23,8 +23,19 @@ import { AssistantModelServices, AssistantServicesError } from "./assistant-mode
 import { RemoteAssistantError, type RemoteAssistantConnection } from "./remote-assistant.ts";
 import { ProfileTemplateStore, PROFILE_TEMPLATES_FILE } from "./profile-templates.ts";
 import { handleProfileTemplateRequest } from "./profile-template-routes.ts";
-import { getBrowserRuntimeInventory, inspectBrowserRuntimeInventory, isRuntimeInventoryId, removeBrowserRuntimeCache, RuntimeCacheRemovalError, type RuntimeInventoryDeployment } from "./runtime-inventory.ts";
-import { runtimeDownloads } from "./runtime-download.ts";
+import { ensureAliasmodeChromium, ensureCloakBrowser } from "./aliasmode-chromium.ts";
+import { ensureManagedFirefox } from "./firefox-managed.ts";
+import {
+  getBrowserRuntimeInventory,
+  inspectBrowserRuntimeInventory,
+  isRuntimeInventoryId,
+  removeBrowserRuntimeCache,
+  RuntimeCacheRemovalError,
+  verifyBrowserRuntimeCache,
+  type RuntimeInventoryDeployment,
+  type RuntimeInventoryId,
+} from "./runtime-inventory.ts";
+import { RuntimeDownloadCancelledError, runtimeDownloads, type RuntimeDownload } from "./runtime-download.ts";
 
 const services = new Map<string, { settings: AppSettingsStore; updates: AppUpdateService; lastUpdate: UpdateCheckResult | null; models: AssistantModelServices }>();
 function relevantUpdate(result: UpdateCheckResult | null, preferences: { repository: string; channel: string }): boolean {
@@ -36,6 +47,46 @@ const staleSyncPreview = "Preview this snapshot again before importing";
 const syncInProgress = "Another snapshot operation is in progress";
 const defaultAssistant = new LocalAssistantService();
 const assistantRequests = new Map<string, { controller: AbortController; store: ProfileStore }>();
+const activeRuntimeInstalls = new Map<string, Promise<void>>();
+const runtimeInstallFailures = new Map<string, { message: string; at: number }>();
+const MAX_RUNTIME_INSTALL_FAILURES = 16;
+
+function runtimeDownloadFamily(id: RuntimeInventoryId): RuntimeDownload["runtime"] {
+  return id === "aliasmode-firefox" ? "firefox" : id === "cloakbrowser" ? "cloakbrowser" : "aliasmode";
+}
+
+function recordRuntimeInstallFailure(key: string, error: unknown): void {
+  if (error instanceof RuntimeDownloadCancelledError) {
+    runtimeInstallFailures.delete(key);
+    return;
+  }
+  const raw = error instanceof Error ? error.message : String(error);
+  const sanitized = raw
+    .replace(/[A-Za-z]:\\[^\s'"]+|\/(?:Users|home|tmp|var|etc|opt|usr)\/[^\s'"]+/g, "<path>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+  runtimeInstallFailures.set(key, {
+    message: sanitized || "Browser runtime download failed.",
+    at: Date.now(),
+  });
+  if (runtimeInstallFailures.size > MAX_RUNTIME_INSTALL_FAILURES) {
+    const oldest = runtimeInstallFailures.keys().next().value;
+    if (oldest !== undefined) runtimeInstallFailures.delete(oldest);
+  }
+}
+
+async function defaultInstallRuntime(deployment: RuntimeInventoryDeployment, id: RuntimeInventoryId): Promise<void> {
+  if (id === "aliasmode-firefox") {
+    await ensureManagedFirefox(deployment.runtimeRoot, deployment.platform, deployment.arch);
+    return;
+  }
+  if (id === "cloakbrowser") {
+    await ensureCloakBrowser(deployment.runtimeRoot, deployment.platform, deployment.arch);
+    return;
+  }
+  await ensureAliasmodeChromium(deployment.runtimeRoot, {}, deployment.platform);
+}
 const assistantRequestId = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 function service(paths: StatePaths) {
   let value = services.get(paths.root);
@@ -90,7 +141,7 @@ export function initializeFeatureSettings(paths?: StatePaths): void {
     }
   } catch { /* A damaged optional preferences file must not prevent opening the workspace. */ }
 }
-export async function handleFeatureSettingsRequest(request: Request, store: ProfileStore, options: { paths?: StatePaths; desktopAvailable?: boolean; launcher?: Pick<Launcher, "certifiedActive">; assistant?: LocalAssistantService; runtimeInventory?: RuntimeInventoryDeployment; discoverLocalProxies?: typeof discoverLocalProxies; workspaceManagement?: { currentId(): string }; proxyVault?: AssistantProxyVaultLookup; proposalRegistry?: AssistantProposalRegistry } = {}): Promise<Response | null> {
+export async function handleFeatureSettingsRequest(request: Request, store: ProfileStore, options: { paths?: StatePaths; desktopAvailable?: boolean; launcher?: Pick<Launcher, "certifiedActive">; assistant?: LocalAssistantService; runtimeInventory?: RuntimeInventoryDeployment; installRuntime?: (deployment: RuntimeInventoryDeployment, id: RuntimeInventoryId) => Promise<unknown>; discoverLocalProxies?: typeof discoverLocalProxies; workspaceManagement?: { currentId(): string }; proxyVault?: AssistantProxyVaultLookup; proposalRegistry?: AssistantProposalRegistry } = {}): Promise<Response | null> {
   const { pathname: path, search } = new URL(request.url);
   if (!(path === "/ui/api/settings" || path.startsWith("/ui/api/settings/"))) return null;
   const rejected = guard(request);
@@ -104,6 +155,61 @@ export async function handleFeatureSettingsRequest(request: Request, store: Prof
       if (!deployment) return json({ ok: false, error: "Browser runtime inventory is unavailable" }, 503);
       const inventory = inspect ? await inspectBrowserRuntimeInventory(deployment) : getBrowserRuntimeInventory(deployment);
       return json({ ok: true, inventory });
+    }
+    if (path === "/ui/api/settings/runtimes/verify") {
+      if (request.method !== "POST") return json({ ok: false, error: "Method not allowed" }, 405);
+      if (search) return json({ ok: false, error: "Browser runtime inventory does not accept options" }, 400);
+      const input = await body(request);
+      const keys = Object.keys(input);
+      if (keys.some(key => key !== "id") || (keys.includes("id") && !isRuntimeInventoryId(input.id))) {
+        return json({ ok: false, error: "Invalid browser runtime identifier" }, 400);
+      }
+      const deployment = options.runtimeInventory;
+      if (!deployment) return json({ ok: false, error: "Browser runtime inventory is unavailable" }, 503);
+      const targetId = keys.includes("id") ? input.id : undefined;
+      const inventory = await verifyBrowserRuntimeCache(deployment, targetId);
+      return json({ ok: true, inventory });
+    }
+    if (path === "/ui/api/settings/runtimes/install") {
+      if (request.method !== "POST") return json({ ok: false, error: "Method not allowed" }, 405);
+      if (search) return json({ ok: false, error: "Browser runtime inventory does not accept options" }, 400);
+      const input = await body(request);
+      if (Object.keys(input).some(key => key !== "id") || !isRuntimeInventoryId(input.id)) {
+        return json({ ok: false, error: "Invalid browser runtime identifier" }, 400);
+      }
+      const deployment = options.runtimeInventory;
+      if (!deployment) return json({ ok: false, error: "Browser runtime inventory is unavailable" }, 503);
+      const row = getBrowserRuntimeInventory(deployment).runtimes.find(item => item.id === input.id);
+      if (!row || !row.hostSupported) {
+        return json({ ok: false, error: "No pinned build is available for this host." }, 400);
+      }
+      if (row.source !== "managed") {
+        return json({ ok: false, error: "Only managed browser runtimes can be downloaded here." }, 409);
+      }
+      const configuredRoot = deployment.runtimeRoot;
+      if (!isAbsolute(configuredRoot) || /^[\\/]{2}/.test(configuredRoot) || process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(configuredRoot)) {
+        return json({ ok: false, error: "Browser cache path is unavailable for download." }, 409);
+      }
+      const family = runtimeDownloadFamily(input.id);
+      const installKey = `${configuredRoot}\0${input.id}`;
+      if (activeRuntimeInstalls.has(installKey) || runtimeDownloads().some(download => download.runtime === family)) {
+        return json({ ok: false, error: "A download for this browser runtime is already in progress." }, 409);
+      }
+      runtimeInstallFailures.delete(installKey);
+      const installRunner = options.installRuntime ?? defaultInstallRuntime;
+      const pending = Promise.resolve()
+        .then(() => installRunner(deployment, input.id))
+        .then(() => { runtimeInstallFailures.delete(installKey); })
+        .catch(error => {
+          recordRuntimeInstallFailure(installKey, error);
+        })
+        .finally(() => {
+          if (activeRuntimeInstalls.get(installKey) === pending) {
+            activeRuntimeInstalls.delete(installKey);
+          }
+        });
+      activeRuntimeInstalls.set(installKey, pending);
+      return json({ ok: true, started: true, id: input.id, downloads: runtimeDownloads() }, 202);
     }
     if (path === "/ui/api/settings/runtimes/remove") {
       if (request.method !== "POST") return json({ ok: false, error: "Method not allowed" }, 405);

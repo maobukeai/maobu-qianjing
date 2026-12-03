@@ -354,4 +354,91 @@ describe("runSystemDiagnostics & createDiagnosticZip", () => {
     expect(readFileSync(join(extractedDir, "tiny.txt"), "utf8")).toBe("hi");
     expect(readFileSync(join(extractedDir, "repeat.txt"), "utf8")).toBe("maobu-diagnostics ".repeat(500));
   });
+
+  test("surfaces additive desktop probe fields (logicalCpus, backdropKind, monitorCount) in webview2_os details and summary", async () => {
+    const f = makeFixture(40 * 1024 ** 3);
+    const report = await runSystemDiagnostics({
+      store: f.store,
+      launcher: f.launcher,
+      paths: f.paths,
+      desktopAvailable: true,
+      probeTcpPort: async () => "listening",
+      desktopProbe: {
+        platform: "windows",
+        arch: "x86_64",
+        osName: "Windows 11",
+        osVersion: "24H2 (Build 26100.1)",
+        osBuild: 26100,
+        webview2Version: "131.0.2903.51",
+        webview2Channel: "machine-wow64",
+        webview2Available: true,
+        logicalCpus: 16,
+        backdropKind: "mica",
+        monitorCount: 2,
+      },
+      getIntegration: () => ({
+        version: "0.20.0",
+        transport: "stdio" as const,
+        status: "ready" as const,
+        connectionVerified: false as const,
+        helperPath: null,
+        configs: [],
+        checks: [],
+        capabilities: [],
+        tools: [],
+        workflows: [],
+      }),
+    });
+
+    const osCheck = report.checks.find((c) => c.id === "webview2_os")!;
+    expect(osCheck.status).toBe("pass");
+    expect(osCheck.summary).toContain("Windows 11 24H2 (Build 26100.1)");
+    expect(osCheck.summary).toContain("WebView2 131.0.2903.51");
+    expect(osCheck.summary).toContain("Backdrop mica");
+    expect(osCheck.summary).toContain("16 logical CPUs");
+    expect(osCheck.summary).toContain("2 monitors");
+    expect(osCheck.details.logicalCpus).toBe(16);
+    expect(osCheck.details.backdropKind).toBe("mica");
+    expect(osCheck.details.monitorCount).toBe(2);
+    expect((osCheck.details.desktopProbe as Record<string, unknown>).logicalCpus).toBe(16);
+    expect((osCheck.details.desktopProbe as Record<string, unknown>).backdropKind).toBe("mica");
+    expect((osCheck.details.desktopProbe as Record<string, unknown>).monitorCount).toBe(2);
+
+    // Out-of-bounds additive fields are sanitized out without breaking check #1.
+    const sanitized = await runSystemDiagnostics({
+      store: f.store,
+      launcher: f.launcher,
+      paths: f.paths,
+      desktopAvailable: true,
+      probeTcpPort: async () => "listening",
+      desktopProbe: {
+        platform: "windows",
+        arch: "x86_64",
+        osName: "Windows 11",
+        webview2Version: "131.0.2903.51",
+        webview2Available: true,
+        logicalCpus: 0,
+        monitorCount: -2,
+        backdropKind: "   ",
+      },
+      getIntegration: () => ({
+        version: "0.20.0",
+        transport: "stdio" as const,
+        status: "ready" as const,
+        connectionVerified: false as const,
+        helperPath: null,
+        configs: [],
+        checks: [],
+        capabilities: [],
+        tools: [],
+        workflows: [],
+      }),
+    });
+    const sanitizedCheck = sanitized.checks.find((c) => c.id === "webview2_os")!;
+    expect(sanitizedCheck.status).toBe("pass");
+    expect(sanitizedCheck.summary).toBe("Windows 11 · WebView2 131.0.2903.51");
+    expect(sanitizedCheck.details.logicalCpus).toBeUndefined();
+    expect(sanitizedCheck.details.backdropKind).toBeUndefined();
+    expect(sanitizedCheck.details.monitorCount).toBeUndefined();
+  });
 });

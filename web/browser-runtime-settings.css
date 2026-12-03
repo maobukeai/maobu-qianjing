@@ -8,6 +8,19 @@
   border-radius: 3px;
 }
 .browser-runtime-settings .browser-runtime-host { font-size: var(--t-xs); }
+.browser-runtime-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.browser-runtime-header-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .browser-runtime-cards {
   display: grid;
   gap: 10px;
@@ -41,12 +54,29 @@
 .browser-runtime-badges .browser-runtime-legacy { color: var(--muted); }
 .browser-runtime-badges .browser-runtime-size { font-variant-numeric: tabular-nums; color: var(--ink-soft); }
 .browser-runtime-badges .runtime-host-warning { color: var(--warn-ink); background: var(--warn-soft); border-color: var(--warn-line); }
+.browser-runtime-badges .runtime-cache-verified { color: var(--success-ink); background: var(--success-soft); border-color: var(--success-line); }
+.browser-runtime-badges .runtime-cache-corrupted { color: var(--danger-ink); background: var(--danger-soft); border-color: var(--danger-line); }
 .browser-runtime-card-actions {
   display: flex;
   justify-content: flex-end;
+  min-width: 0;
   margin-top: 9px;
   padding-top: 8px;
   border-top: 1px solid var(--line-soft);
+}
+.browser-runtime-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.browser-runtime-action-buttons .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .browser-runtime-remove-btn { color: var(--danger-ink); }
 .browser-runtime-remove-btn:hover:not(:disabled) {
@@ -74,13 +104,45 @@
 .browser-runtime-downloads {
   display: grid;
   gap: 7px;
+  min-width: 0;
   margin-top: 10px;
   padding: 9px 11px 10px;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
   background: var(--surface-sunken);
 }
-.browser-runtime-downloads > p { color: var(--ink-soft); font-size: 12px; font-weight: 550; }
+.browser-runtime-downloads-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.browser-runtime-downloads-head > p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.browser-runtime-transfer-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.browser-runtime-transfer-controls .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.browser-runtime-transfer-controls .btn .icon { flex: 0 0 auto; }
 .browser-runtime-downloads ul { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
 .browser-runtime-transfer { display: grid; gap: 4px; min-width: 0; }
 .browser-runtime-transfer-label {

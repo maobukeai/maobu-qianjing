@@ -1,7 +1,13 @@
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { lstat, open, readdir, rmdir, unlink } from "node:fs/promises";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { ALIASMODE_CHROMIUM_PINNED_VERSION, managedChromiumLocation } from "./aliasmode-chromium.ts";
+import {
+  ALIASMODE_CHROMIUM_PINNED_VERSION,
+  aliasmodeChromiumArchive,
+  cloakBrowserExecutableSha256,
+  managedChromiumLocation,
+} from "./aliasmode-chromium.ts";
 import { cloakBrowserVersionForPlatform } from "./browser-install.ts";
 import { defaultProfileEngine } from "./create.ts";
 import { FIREFOX_RUNTIME_BUILDS, FIREFOX_RUNTIME_VERSION, firefoxInstallDirectoryPrefix, type FirefoxRuntimeBuild } from "./firefox-install.ts";
@@ -11,7 +17,15 @@ import { runtimeDownloads, type RuntimeDownload } from "./runtime-download.ts";
 export type ChromiumInventoryId = "aliasmode-chromium" | "cloakbrowser";
 export type RuntimeInventoryId = ChromiumInventoryId | "aliasmode-firefox";
 export type RuntimeInventorySource = "managed" | "configured" | "bundled" | "unconfigured";
-export type RuntimeCacheState = "not-checked" | "not-applicable" | "missing" | "present-unverified" | "incomplete" | "unreadable";
+export type RuntimeCacheState =
+  | "not-checked"
+  | "not-applicable"
+  | "missing"
+  | "present-unverified"
+  | "verified"
+  | "corrupted"
+  | "incomplete"
+  | "unreadable";
 
 /** Launcher inputs resolved at construction, before a managed Firefox launch supplies its path. */
 export interface RuntimeInventoryDeployment {
@@ -46,21 +60,37 @@ export interface BrowserRuntimeInventory {
   runtimes: RuntimeInventoryRow[];
 }
 
-type Candidate = { directory: string; executable: string; firefox?: FirefoxRuntimeBuild };
+type Candidate = {
+  directory: string;
+  executable: string;
+  expectedSha256?: string;
+  firefox?: FirefoxRuntimeBuild;
+};
 
 function catalog(deployment: RuntimeInventoryDeployment): { inventory: BrowserRuntimeInventory; candidates: Map<RuntimeInventoryId, Candidate> } {
   const { platform, arch, chromiumDefault } = deployment;
   const candidates = new Map<RuntimeInventoryId, Candidate>();
+  const aliasmodeLocation = managedChromiumLocation("aliasmode", platform, arch);
+  const cloakLocation = managedChromiumLocation("cloakbrowser", platform, arch);
   const firefox = FIREFOX_RUNTIME_BUILDS.find(build => build.platform === platform && build.arch === arch);
   function row(id: RuntimeInventoryId, pinnedVersion: string, source: RuntimeInventorySource, candidate?: Candidate): RuntimeInventoryRow {
     if (candidate && source === "managed") candidates.set(id, candidate);
     return { id, pinnedVersion, hostSupported: !!candidate, source, cache: candidates.has(id) ? "not-checked" : "not-applicable" };
   }
   const runtimes = [
-    row("aliasmode-chromium", ALIASMODE_CHROMIUM_PINNED_VERSION, "managed", managedChromiumLocation("aliasmode", platform, arch)),
-    row("cloakbrowser", cloakBrowserVersionForPlatform(platform), deployment.cloakSource, managedChromiumLocation("cloakbrowser", platform, arch)),
+    row("aliasmode-chromium", ALIASMODE_CHROMIUM_PINNED_VERSION, "managed", aliasmodeLocation && {
+      ...aliasmodeLocation,
+      expectedSha256: aliasmodeChromiumArchive(platform).executableSha256,
+    }),
+    row("cloakbrowser", cloakBrowserVersionForPlatform(platform), deployment.cloakSource, cloakLocation && {
+      ...cloakLocation,
+      expectedSha256: cloakBrowserExecutableSha256(platform, arch),
+    }),
     row("aliasmode-firefox", FIREFOX_RUNTIME_VERSION, deployment.firefoxSource, firefox && {
-      directory: firefoxManagedDirectory(platform, arch), executable: firefox.executablePath, firefox,
+      directory: firefoxManagedDirectory(platform, arch),
+      executable: firefox.executablePath,
+      expectedSha256: firefox.executableSha256,
+      firefox,
     }),
   ];
   const defaultRuntime = defaultProfileEngine(platform) === "firefox" ? "aliasmode-firefox" : chromiumDefault;
@@ -146,7 +176,42 @@ async function computeDirectorySize(directory: string): Promise<number | undefin
   }
 }
 
-async function inspectCandidate(root: string, candidate: Candidate): Promise<{ cache: RuntimeCacheState; sizeBytes?: number }> {
+const HASH_CHUNK_BYTES = 64 * 1024;
+
+/** Stream-hash an opened regular file while confirming its inode/device matches the prior lstat(). */
+async function streamVerifyFileSha256(
+  filePath: string,
+  expectedStat: { dev: number; ino: number; size: number },
+): Promise<string> {
+  const handle = await open(filePath, "r");
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.dev !== expectedStat.dev || opened.ino !== expectedStat.ino || opened.size !== expectedStat.size) {
+      throw new Error("Browser cache executable changed during verification");
+    }
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let offset = 0;
+    while (offset < opened.size) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(HASH_CHUNK_BYTES, opened.size - offset), offset);
+      if (bytesRead <= 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    if (offset !== opened.size) {
+      throw new Error("Browser cache executable ended unexpectedly during verification");
+    }
+    return hash.digest("hex");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function inspectCandidate(
+  root: string,
+  candidate: Candidate,
+  options: { verifyHash?: boolean; expectedSha256Override?: string } = {},
+): Promise<{ cache: RuntimeCacheState; sizeBytes?: number }> {
   try {
     const directory = await walkDirectories(root, [candidate.directory]);
     if (!directory) return { cache: "missing" };
@@ -156,8 +221,17 @@ async function inspectCandidate(root: string, candidate: Candidate): Promise<{ c
       return sizeBytes !== undefined ? { cache: "incomplete", sizeBytes } : { cache: "incomplete" };
     }
     const parent = await walkDirectories(directory, parts.slice(0, -1));
-    const executable = parent && await pathInfo(join(parent, parts.at(-1)!));
-    const cache: RuntimeCacheState = executable && executable.isFile() && executable.size > 0 ? "present-unverified" : "incomplete";
+    const executablePath = parent ? join(parent, parts.at(-1)!) : null;
+    const executable = executablePath ? await pathInfo(executablePath) : null;
+    let cache: RuntimeCacheState = executable && executable.isFile() && executable.size > 0 ? "present-unverified" : "incomplete";
+    if (cache === "present-unverified" && options.verifyHash && executablePath && executable) {
+      const expectedSha256 = options.expectedSha256Override ?? candidate.expectedSha256;
+      if (expectedSha256 && /^[a-f0-9]{64}$/i.test(expectedSha256)) {
+        const actualSha256 = await streamVerifyFileSha256(executablePath, executable);
+        cache = actualSha256.toLowerCase() === expectedSha256.toLowerCase() ? "verified" : "corrupted";
+      }
+      // If a runtime has no pinned executable SHA-256, never falsely mark it as verified.
+    }
     const sizeBytes = await computeDirectorySize(directory);
     return sizeBytes !== undefined ? { cache, sizeBytes } : { cache };
   } catch {
@@ -165,25 +239,32 @@ async function inspectCandidate(root: string, candidate: Candidate): Promise<{ c
   }
 }
 
+async function resolveSafeRuntimeRoot(configuredRoot: string): Promise<{ valid: false } | { valid: true; directory: string | null }> {
+  if (!isAbsolute(configuredRoot) || /^[\\/]{2}/.test(configuredRoot) || process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(configuredRoot)) {
+    return { valid: false };
+  }
+  const absolute = resolve(configuredRoot);
+  const { root } = parse(absolute);
+  const base = await pathInfo(root);
+  if (base && !base.isDirectory()) throw new Error("Browser cache root is not a directory");
+  const segments = absolute.slice(root.length).split(sep).filter(Boolean);
+  return { valid: true, directory: base ? await walkDirectories(root, segments) : null };
+}
+
 /** Inspect fixed cache entries on demand. No scans, executable reads or directory creation. */
 export async function inspectBrowserRuntimeInventory(deployment: RuntimeInventoryDeployment): Promise<BrowserRuntimeInventory> {
   const { inventory, candidates } = catalog(deployment);
   inventory.checked = true;
   if (!candidates.size) return inventory;
-  const configuredRoot = deployment.runtimeRoot;
-  if (!isAbsolute(configuredRoot) || /^[\\/]{2}/.test(configuredRoot) || process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(configuredRoot)) return inventory;
-  const absolute = resolve(configuredRoot);
-  const { root } = parse(absolute);
-  let directory: string | null;
+  let rootResolution: { valid: false } | { valid: true; directory: string | null };
   try {
-    const base = await pathInfo(root);
-    if (base && !base.isDirectory()) throw new Error("Browser cache root is not a directory");
-    const segments = absolute.slice(root.length).split(sep).filter(Boolean);
-    directory = base ? await walkDirectories(root, segments) : null;
+    rootResolution = await resolveSafeRuntimeRoot(deployment.runtimeRoot);
   } catch {
     for (const row of inventory.runtimes) if (candidates.has(row.id)) row.cache = "unreadable";
     return inventory;
   }
+  if (!rootResolution.valid) return inventory;
+  const directory = rootResolution.directory;
   await Promise.all(inventory.runtimes.map(async row => {
     const candidate = candidates.get(row.id);
     if (!candidate) return;
@@ -192,6 +273,45 @@ export async function inspectBrowserRuntimeInventory(deployment: RuntimeInventor
       return;
     }
     const result = await inspectCandidate(directory, candidate);
+    row.cache = result.cache;
+    if (result.sizeBytes !== undefined) row.sizeBytes = result.sizeBytes;
+  }));
+  return inventory;
+}
+
+/**
+ * Streaming SHA-256 verification of managed browser runtime executables under the fixed cache root.
+ * Preserves symlink/reparse/UNC guards and never includes local paths or raw hashes in the returned inventory.
+ */
+export async function verifyBrowserRuntimeCache(
+  deployment: RuntimeInventoryDeployment,
+  targetId?: RuntimeInventoryId,
+  options: { expectedSha256ById?: Partial<Record<RuntimeInventoryId, string>> } = {},
+): Promise<BrowserRuntimeInventory> {
+  const { inventory, candidates } = catalog(deployment);
+  inventory.checked = true;
+  if (!candidates.size) return inventory;
+  let rootResolution: { valid: false } | { valid: true; directory: string | null };
+  try {
+    rootResolution = await resolveSafeRuntimeRoot(deployment.runtimeRoot);
+  } catch {
+    for (const row of inventory.runtimes) if (candidates.has(row.id)) row.cache = "unreadable";
+    return inventory;
+  }
+  if (!rootResolution.valid) return inventory;
+  const directory = rootResolution.directory;
+  await Promise.all(inventory.runtimes.map(async row => {
+    const candidate = candidates.get(row.id);
+    if (!candidate) return;
+    if (!directory) {
+      row.cache = "missing";
+      return;
+    }
+    const shouldVerify = targetId === undefined || row.id === targetId;
+    const result = await inspectCandidate(directory, candidate, {
+      verifyHash: shouldVerify,
+      expectedSha256Override: options.expectedSha256ById?.[row.id],
+    });
     row.cache = result.cache;
     if (result.sizeBytes !== undefined) row.sizeBytes = result.sizeBytes;
   }));

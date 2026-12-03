@@ -4,11 +4,12 @@ import type { IntegrationInfo } from "../agent/integration-info.ts";
 import type { IntegrationProbeResult } from "../agent/integration-probe.ts";
 import type { SyncFileRecord, SyncPreview } from "../src/encrypted-sync.ts";
 import type { UpdateCheckResult } from "../src/app-updates.ts";
+import type { RuntimeDownload } from "../src/runtime-download.ts";
 import type { BrowserRuntimeInventory, RuntimeInventoryId } from "../src/runtime-inventory.ts";
 import type { LocalProxyDiscoveryReport, LocalProxyDiscoveryRequest } from "../src/network-diagnostics.ts";
 import { isFingerprintCheckEvidence, isFingerprintCheckMessage, type PresentableFingerprintCheck } from "../src/fingerprint-check-presentation.ts";
 
-export type { AppSettings, BrowserRuntimeInventory, IntegrationInfo, IntegrationProbeResult, SyncFileRecord, SyncPreview };
+export type { AppSettings, BrowserRuntimeInventory, IntegrationInfo, IntegrationProbeResult, RuntimeDownload, SyncFileRecord, SyncPreview };
 export interface DataSaverSettingsConfig {
   enabled: boolean;
   blockImages: boolean;
@@ -154,12 +155,23 @@ function runtimeInventory(value: unknown, checked: boolean): boolean {
       || !text(value.host.arch) || !/^[a-z0-9-]{1,24}$/.test(value.host.arch)
       || !ids.includes(value.defaultRuntime) || !chromiumIds.includes(value.chromiumDefault)
       || !Array.isArray(value.runtimes) || value.runtimes.length !== ids.length) return false;
-  const cacheStates = checked ? ["not-checked", "missing", "present-unverified", "incomplete", "unreadable"] : ["not-checked"];
+  const cacheStates = checked
+    ? ["not-checked", "missing", "present-unverified", "verified", "corrupted", "incomplete", "unreadable"]
+    : ["not-checked"];
+  const sizedStates = ["present-unverified", "verified", "corrupted", "incomplete"];
   return list(value.runtimes, row => ids.includes(row.id) && text(row.pinnedVersion) && /^[0-9][0-9A-Za-z.-]{0,63}$/.test(row.pinnedVersion)
     && typeof row.hostSupported === "boolean" && ["managed", "configured", "bundled", "unconfigured"].includes(row.source)
     && (row.hostSupported && row.source === "managed" ? cacheStates.includes(row.cache) : row.cache === "not-applicable")
-    && (row.sizeBytes === undefined || (checked && (row.cache === "present-unverified" || row.cache === "incomplete") && count(row.sizeBytes))))
+    && (row.sizeBytes === undefined || (checked && sizedStates.includes(row.cache) && count(row.sizeBytes))))
     && new Set(value.runtimes.map(row => row.id)).size === ids.length;
+}
+function runtimeDownloadItem(value: unknown): boolean {
+  return object(value)
+    && ["aliasmode", "cloakbrowser", "firefox"].includes(value.runtime)
+    && count(value.receivedBytes) && count(value.totalBytes)
+    && (value.totalBytes === 0 || value.receivedBytes <= value.totalBytes)
+    && (value.status === undefined || value.status === "downloading" || value.status === "paused")
+    && (value.bytesPerSec === undefined || (typeof value.bytesPerSec === "number" && Number.isFinite(value.bytesPerSec) && value.bytesPerSec >= 0));
 }
 async function request<T>(path: string, method = "GET", value?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/ui/api/settings${path}`, {
@@ -245,6 +257,51 @@ export async function fetchBrowserRuntimeInventory(signal?: AbortSignal): Promis
 export async function inspectBrowserRuntimeCache(signal?: AbortSignal): Promise<BrowserRuntimeInventory> {
   const result = await request<{ inventory: unknown }>("/runtimes/inspect", "POST", {}, signal);
   return read(result.inventory, value => runtimeInventory(value, true));
+}
+export async function verifyBrowserRuntimeCache(id?: RuntimeInventoryId, signal?: AbortSignal): Promise<BrowserRuntimeInventory> {
+  const result = await request<{ inventory: unknown }>("/runtimes/verify", "POST", id ? { id } : {}, signal);
+  return read(result.inventory, value => runtimeInventory(value, true));
+}
+export async function installBrowserRuntime(
+  id: RuntimeInventoryId,
+  signal?: AbortSignal,
+): Promise<{ started: true; id: RuntimeInventoryId; downloads: RuntimeDownload[] }> {
+  const result = await request<{ started?: unknown; id?: unknown; downloads?: unknown }>("/runtimes/install", "POST", { id }, signal);
+  return read(result, value => object(value) && value.started === true && value.id === id
+    && Array.isArray(value.downloads) && value.downloads.every(runtimeDownloadItem));
+}
+export async function controlRuntimeDownload(
+  action: "pause" | "resume" | "cancel",
+  runtime?: RuntimeDownload["runtime"],
+  signal?: AbortSignal,
+): Promise<{ count: number; downloads: RuntimeDownload[] }> {
+  const path = `/ui/api/runtime-downloads/${action}`;
+  const response = await fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: withStandaloneAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+    body: JSON.stringify(runtime ? { runtime } : {}),
+    ...(signal ? { signal } : {}),
+  });
+  const result = await response.json().catch(() => {
+    notifyUnauthorizedResponse(response.status, path);
+    throw new Error("The local service returned an invalid response");
+  });
+  if (!object(result)) {
+    notifyUnauthorizedResponse(response.status, path);
+    throw new Error("The local service returned an invalid response");
+  }
+  if (response.status === 401) {
+    notifyUnauthorizedResponse(401, path, text(result.error) ? result.error : "");
+  } else if (response.status === 423) {
+    notifyAppLockedFromResponse(423, result);
+  }
+  if (!response.ok || result.ok !== true) {
+    throw new Error(text(result.error) ? result.error : "Could not update runtime download");
+  }
+  return read(result, value => object(value) && count(value.count)
+    && Array.isArray(value.downloads) && value.downloads.every(runtimeDownloadItem));
 }
 export async function removeBrowserRuntimeCache(id: RuntimeInventoryId, signal?: AbortSignal): Promise<BrowserRuntimeInventory> {
   const result = await request<{ inventory: unknown }>("/runtimes/remove", "POST", { id }, signal);

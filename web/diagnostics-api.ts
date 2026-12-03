@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { notifyAppLockedFromResponse, notifyUnauthorizedResponse, withStandaloneAuthHeaders } from "./api.ts";
 import type {
   ClientDesktopProbeInput,
+  DesktopDiagnosticProbe,
   DiagnosticCheckId,
   DiagnosticCheckResult,
   DiagnosticStatus,
@@ -10,6 +11,7 @@ import type {
 
 export type {
   ClientDesktopProbeInput,
+  DesktopDiagnosticProbe,
   DiagnosticCheckId,
   DiagnosticCheckResult,
   DiagnosticStatus,
