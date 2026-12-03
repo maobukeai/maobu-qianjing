@@ -44,7 +44,6 @@
   "Save snapshots manually; each snapshot keeps an independent copy.": "Create snapshots manually. Each is a separate copy.",
   "Saved. The open browser keeps its current proxy and fingerprint until it restarts.": "Saved. Restart the browser to apply proxy and fingerprint changes.",
   "Search name, No., tag or proxy…": "Name, number, tag or proxy…",
-  "The browser keeps the locked values coordinated. Screen and operating system are the only fingerprint settings you can override.": "Override the screen or OS. The browser coordinates the remaining settings.",
   "The invalid proxy will be removed when you save. This environment will then use a direct connection.": "Saving removes the invalid proxy and switches to a direct connection.",
   "There are no new environments in this snapshot. Choose another snapshot or check the environment list and Trash for the originals.": "There are no new environments in this snapshot. Try another snapshot or check the list and Trash.",
   "This review does not open browsers or send profile data to a third party.": "Review runs locally without opening browsers.",

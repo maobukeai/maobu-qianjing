@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { localeForTimezone, localeTimezoneMismatch } from "../src/profile-locale.ts";
+import { localeForTimezone } from "../src/profile-locale.ts";
 import {
   previewFingerprintBlueprint,
   type PersonaArchetypeId,
@@ -221,6 +221,70 @@ export function parseScreenDimensions(screen?: string): { width: number; height:
   return { width, height, normalized: `${width}x${height}` };
 }
 
+const NEUTRAL_TIMEZONES = new Set([
+  "utc",
+  "etc/utc",
+  "gmt",
+  "etc/gmt",
+  "etc/gmt+0",
+  "etc/gmt-0",
+  "etc/gmt0",
+  "etc/universal",
+  "etc/zulu",
+  "universal",
+  "zulu",
+]);
+
+const EXPLICIT_TIMEZONE_LOCALES: Readonly<Record<string, string>> = {
+  "Asia/Shanghai": "zh-CN",
+  "Asia/Chongqing": "zh-CN",
+  "Asia/Harbin": "zh-CN",
+  "Asia/Urumqi": "zh-CN",
+  "Asia/Hong_Kong": "zh-HK",
+  "Asia/Macau": "zh-MO",
+  "Asia/Taipei": "zh-TW",
+  "Asia/Tokyo": "ja-JP",
+  "Asia/Seoul": "ko-KR",
+  "Asia/Singapore": "en-SG",
+  "Europe/Moscow": "ru-RU",
+  "Europe/London": "en-GB",
+  "Europe/Paris": "fr-FR",
+  "Europe/Berlin": "de-DE",
+  "Europe/Madrid": "es-ES",
+  "Europe/Rome": "it-IT",
+  "Europe/Amsterdam": "nl-NL",
+  "Europe/Warsaw": "pl-PL",
+  "Europe/Istanbul": "tr-TR",
+  "Australia/Sydney": "en-AU",
+  "America/New_York": "en-US",
+  "America/Los_Angeles": "en-US",
+  "America/Chicago": "en-US",
+  "America/Denver": "en-US",
+  "America/Phoenix": "en-US",
+};
+
+const MULTI_LANGUAGE_REGIONS: Readonly<Record<string, readonly string[]>> = {
+  CA: ["en", "fr"],
+  CH: ["de", "fr", "it"],
+  BE: ["nl", "fr", "de"],
+  SG: ["en", "zh", "ms", "ta"],
+  HK: ["zh", "en"],
+  MO: ["zh", "pt", "en"],
+  MY: ["ms", "en", "zh"],
+  IN: ["hi", "en"],
+  PH: ["fil", "tl", "en"],
+  US: ["en", "es"],
+  IE: ["en", "ga"],
+  LU: ["fr", "de", "lb"],
+  ZA: ["en", "af", "zu"],
+};
+
+function suggestStudioLocaleForTimezone(timezone: string): string {
+  const tz = timezone.trim();
+  if (!tz || NEUTRAL_TIMEZONES.has(tz.toLowerCase())) return "en-US";
+  return EXPLICIT_TIMEZONE_LOCALES[tz] ?? localeForTimezone(tz) ?? "en-US";
+}
+
 export function evaluateGeoLocale(timezone?: string, locale?: string): {
   timezone: string;
   locale: string;
@@ -232,15 +296,46 @@ export function evaluateGeoLocale(timezone?: string, locale?: string): {
   if (!tz) {
     return { timezone: "", locale: loc, suggestedLocale: loc || "en-US", aligned: true };
   }
-  if (/^(?:UTC|Etc\/UTC|GMT)$/i.test(tz)) {
+  if (NEUTRAL_TIMEZONES.has(tz.toLowerCase())) {
     return { timezone: tz, locale: loc, suggestedLocale: "en-US", aligned: true };
   }
-  const suggestedLocale = localeForTimezone(tz);
+  const suggestedLocale = suggestStudioLocaleForTimezone(tz);
   if (!loc) {
     return { timezone: tz, locale: "", suggestedLocale, aligned: true };
   }
-  const mismatch = localeTimezoneMismatch(loc, tz);
-  return { timezone: tz, locale: loc, suggestedLocale, aligned: !mismatch };
+  let actual: Intl.Locale;
+  try {
+    const canonical = Intl.getCanonicalLocales(loc)[0];
+    if (!canonical) return { timezone: tz, locale: loc, suggestedLocale, aligned: true };
+    actual = new Intl.Locale(canonical);
+  } catch {
+    return { timezone: tz, locale: loc, suggestedLocale, aligned: true };
+  }
+  let expected: Intl.Locale;
+  try {
+    expected = new Intl.Locale(suggestedLocale);
+  } catch {
+    return { timezone: tz, locale: loc, suggestedLocale, aligned: true };
+  }
+  const expectedRegion = expected.region?.toUpperCase();
+  const actualRegion = actual.region?.toUpperCase();
+  const expectedLang = expected.language.toLowerCase();
+  const actualLang = actual.language.toLowerCase();
+
+  if (actualLang === "en" && (!actualRegion || actualRegion === "US")) {
+    return { timezone: tz, locale: loc, suggestedLocale, aligned: true };
+  }
+  const allowedLangs = new Set<string>([expectedLang]);
+  if (expectedRegion && MULTI_LANGUAGE_REGIONS[expectedRegion]) {
+    for (const lang of MULTI_LANGUAGE_REGIONS[expectedRegion]!) allowedLangs.add(lang);
+  }
+  if (actualRegion && expectedRegion && actualRegion === expectedRegion) {
+    return { timezone: tz, locale: loc, suggestedLocale, aligned: allowedLangs.has(actualLang) };
+  }
+  if (allowedLangs.has(actualLang)) {
+    return { timezone: tz, locale: loc, suggestedLocale, aligned: true };
+  }
+  return { timezone: tz, locale: loc, suggestedLocale, aligned: false };
 }
 
 export function inferArchetypeId(input: {

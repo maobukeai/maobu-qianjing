@@ -656,8 +656,35 @@ export async function createUiQaFixture(rows = 8, preview: { frameless?: boolean
     new AppSettingsStore(join(root, "app-settings.json")).patch({ sync: { enabled: true, folder } });
   }
   if (preview.fingerprintEvidence) {
-    // Explicitly synthetic observations for UI layout and translation QA. They
-    // receive no local capture provenance and never count as a verified identity.
+    // Explicitly synthetic observations & fleet anomalies for UI layout, radar,
+    // and translation QA. They receive no local capture provenance and never
+    // count as a verified real browser identity.
+    const verified = initial[2]!;
+    verified.platformOs = "windows";
+    verified.locale = "en-SG";
+    verified.timezone = "Asia/Singapore";
+    verified.fpObserved = {
+      ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+      platform: "Win32", uaChPlatform: "Windows", language: "en-SG", languages: "en-SG,en", hardwareConcurrency: 8,
+      timezone: "Asia/Singapore", screen: "1440x900", availableScreen: "1440x860",
+      webglVendor: "Google Inc. (NVIDIA)", webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      canvas: "a".repeat(64), audio: "b".repeat(64), capturedAt: new Date().toISOString(), errors: "{}",
+    };
+    store.upsertProfile(verified);
+
+    // Synthetic seed collision + legacy CloakBrowser runtime + geo-locale drift on stopped rows
+    // so the Anti-Association Fleet Radar renders rich score, findings, and one-click heal actions.
+    const collisionA = initial[3]!;
+    const collisionB = initial[4]!;
+    collisionB.fingerprintSeed = collisionA.fingerprintSeed;
+    collisionB.chromiumRuntime = undefined;
+    store.upsertProfile(collisionB);
+
+    const driftProfile = initial[5]!;
+    driftProfile.timezone = "Asia/Tokyo";
+    driftProfile.locale = "ru-RU";
+    store.upsertProfile(driftProfile);
+
     const sample = initial.at(-1)!;
     sample.name = "【模拟采样】指纹差异展示";
     sample.platformOs = "windows"; sample.locale = "zh-CN"; sample.timezone = "Asia/Shanghai";
@@ -1105,6 +1132,19 @@ async function smoke(fixture: Awaited<ReturnType<typeof createUiQaFixture>>) {
   assert.equal(roster.profiles.find((profile: { id: string }) => profile.id === "uiqa0003").running, true);
   assert.equal(roster.profiles.find((profile: { id: string }) => profile.id === "uiqa0001").running, false);
   const created = await post("/ui/api/profiles", { name: "验收新建环境", group: "临时测试", engine: "chromium", chromiumRuntime: "aliasmode" });
+  const previewBp = await post("/ui/api/fingerprints/preview", { archetype: "win-workstation-rtx", engine: "chromium", timezone: "Asia/Tokyo", locale: "ja-JP" });
+  assert.equal(previewBp.blueprint.archetype, "win-workstation-rtx");
+  assert.equal(previewBp.blueprint.dnaColors.length, 6);
+  const regenOne = await post(`/ui/api/profiles/${created.id}/regenerate-fingerprint`, {});
+  assert.equal(regenOne.id, created.id);
+  assert.notEqual(regenOne.fingerprintSeed, regenOne.previousSeed);
+  const regenBatch = await post("/ui/api/profiles/regenerate-fingerprint", { ids: [created.id] });
+  assert.equal(regenBatch.regenerated.length, 1);
+  const fpOverview = await read("/ui/api/settings/fingerprints");
+  assert(typeof fpOverview.fleet?.score === "number" && Array.isArray(fpOverview.fleet?.findings));
+  const healRes = await post("/ui/api/settings/fingerprints/heal", { action: "heal-all" });
+  assert.equal(healRes.action, "heal-all");
+  assert(typeof healRes.fleet?.score === "number");
   await post(`/ui/api/profiles/${created.id}/update`, { set: { name: "验收编辑环境", group: "国内运营", proxy: "192.0.2.99:8080", proxyType: "http" } });
   assert.equal((await read(`/ui/api/profiles/${created.id}`)).profile.name, "验收编辑环境");
   await post("/ui/api/proxy/check", { proxy: { type: "http", host: "192.0.2.99", port: "8080" } });

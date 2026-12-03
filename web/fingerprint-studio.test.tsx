@@ -73,7 +73,9 @@ test("local persona helpers derive deterministic 6-color DNA, 8-char hex hash, a
   expect(rolled).not.toBe(777);
 
   expect(evaluateGeoLocale("UTC", "en-US").aligned).toBe(true);
+  expect(evaluateGeoLocale("Etc/UTC", "en-US").aligned).toBe(true);
   expect(evaluateGeoLocale("Asia/Shanghai", "zh-CN").aligned).toBe(true);
+  expect(evaluateGeoLocale("Asia/Shanghai", "en-US").aligned).toBe(true);
   expect(evaluateGeoLocale("", "").aligned).toBe(true);
   expect(evaluateGeoLocale("Asia/Tokyo", "ru-RU")).toMatchObject({ aligned: false, suggestedLocale: "ja-JP" });
   expect(evaluateGeoLocale("America/New_York", "zh-CN")).toMatchObject({ aligned: false, suggestedLocale: "en-US" });
