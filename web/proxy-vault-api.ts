@@ -176,6 +176,67 @@ export interface ProxyVaultIngestResult {
   bound: number;
 }
 
+export interface ProxyVaultIntelSummary {
+  isolationScore: number;
+  totalProxies: number;
+  reachableCount: number;
+  fastCount: number;
+  unboundFreeCount: number;
+  dedicated1to1Count: number;
+  sharedRiskCount: number;
+  failedCount: number;
+  unboundStoppedProfilesCount: number;
+}
+
+export interface ProxyVaultAutoMatchRequest {
+  dryRun?: boolean;
+  group?: string;
+  profileGroup?: string;
+  includeUnchecked?: boolean;
+  alignGeo?: boolean;
+}
+
+export interface ProxyVaultAutoMatchPair {
+  proxyId: string;
+  proxyLabel: string;
+  exitCountry: string;
+  latencyMs: number | null;
+  profileId: string;
+  profileName: string;
+  platform: string;
+  suggestedTimezone: string | null;
+}
+
+export interface ProxyVaultAutoMatchResult {
+  dryRun: boolean;
+  matchedCount: number;
+  pairs: ProxyVaultAutoMatchPair[];
+  unmatchedProfilesCount: number;
+  remainingFreeProxiesCount: number;
+}
+
+export interface ProxyVaultDedupeResult {
+  dryRun: boolean;
+  duplicateGroups: number;
+  removableIds: string[];
+  removedCount: number;
+}
+
+export type ProxyVaultExportFormat = "redacted" | "uri" | "csv";
+
+export interface ProxyVaultExportRequest {
+  ids?: string[];
+  group?: string;
+  format: ProxyVaultExportFormat;
+}
+
+export interface ProxyVaultExportResult {
+  format: ProxyVaultExportFormat;
+  count: number;
+  filename: string;
+  content: string;
+}
+
 export class ProxyVaultError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -788,5 +849,171 @@ export async function ingestProxyVaultFromProfiles(): Promise<ProxyVaultIngestRe
     ingested: asFiniteNumber(body.ingested ?? body.created),
     skippedDuplicates: asFiniteNumber(body.skippedDuplicates ?? body.reused),
     bound: asFiniteNumber(body.bound),
+  };
+}
+
+/**
+ * Synchronous local fleet intelligence analyzer mirroring the server's
+ * `analyzeProxyVaultIntel()` formula so ProxyVaultPanel renders the
+ * Intelligence Ribbon immediately on mount without an extra network round-trip.
+ */
+export function computeProxyVaultIntel(
+  entries: readonly ProxyVaultEntry[],
+  profiles: readonly { id: string; running?: boolean; proxy?: string | null }[] = [],
+): ProxyVaultIntelSummary {
+  const totalProxies = entries.length;
+  let reachableCount = 0;
+  let fastCount = 0;
+  let unboundFreeCount = 0;
+  let dedicated1to1Count = 0;
+  let sharedRiskCount = 0;
+  let highRiskCount = 0;
+  let mediumRiskCount = 0;
+  let failedCount = 0;
+
+  const boundProfileIds = new Set<string>();
+  for (const entry of entries) {
+    const boundCount = entry.boundProfiles.length;
+    for (const bp of entry.boundProfiles) {
+      if (bp.profileId) boundProfileIds.add(bp.profileId);
+    }
+    if (entry.lastStatus === "working") {
+      reachableCount++;
+      if (entry.lastLatencyMs !== null && Number.isFinite(entry.lastLatencyMs) && entry.lastLatencyMs <= 120) {
+        fastCount++;
+      }
+    }
+    if (entry.lastStatus === "failed" || entry.lastStatus === "unavailable" || entry.lastStatus === "unsupported") {
+      failedCount++;
+    }
+    if (boundCount === 0 && (entry.lastStatus === "working" || entry.lastStatus === "unchecked")) {
+      unboundFreeCount++;
+    }
+    if (boundCount === 1 && entry.riskLevel === "none") {
+      dedicated1to1Count++;
+    }
+    if (entry.riskLevel === "high") {
+      highRiskCount++;
+      sharedRiskCount++;
+    } else if (entry.riskLevel === "medium") {
+      mediumRiskCount++;
+      sharedRiskCount++;
+    } else if (boundCount >= 2) {
+      sharedRiskCount++;
+    }
+  }
+
+  let unboundStoppedProfilesCount = 0;
+  for (const profile of profiles) {
+    if (profile.running) continue;
+    if (typeof profile.proxy === "string" ? profile.proxy.trim().length > 0 : Boolean(profile.proxy)) continue;
+    if (boundProfileIds.has(profile.id)) continue;
+    unboundStoppedProfilesCount++;
+  }
+
+  let isolationScore = 100;
+  if (totalProxies > 0) {
+    const highPenalty = Math.min(60, highRiskCount * 18 + Math.round((highRiskCount / totalProxies) * 30));
+    const medPenalty = Math.min(25, mediumRiskCount * 8 + Math.round((mediumRiskCount / totalProxies) * 15));
+    const failedPenalty = Math.min(20, Math.round((failedCount / totalProxies) * 20));
+    const unboundPenalty = Math.min(15, unboundStoppedProfilesCount * 3);
+    isolationScore = Math.max(0, Math.min(100, Math.round(100 - highPenalty - medPenalty - failedPenalty - unboundPenalty)));
+  } else if (unboundStoppedProfilesCount > 0) {
+    isolationScore = Math.max(0, 100 - Math.min(40, unboundStoppedProfilesCount * 10));
+  }
+
+  return {
+    isolationScore,
+    totalProxies,
+    reachableCount,
+    fastCount,
+    unboundFreeCount,
+    dedicated1to1Count,
+    sharedRiskCount,
+    failedCount,
+    unboundStoppedProfilesCount,
+  };
+}
+
+export async function fetchProxyVaultIntel(signal?: AbortSignal): Promise<ProxyVaultIntelSummary> {
+  const response = await vaultFetch("/intel", { method: "GET", signal });
+  const body = await parseJsonEnvelope(response);
+  const raw = isRecord(body.intel) ? body.intel : body;
+  return {
+    isolationScore: asFiniteNumber(raw.isolationScore, 100),
+    totalProxies: asFiniteNumber(raw.totalProxies),
+    reachableCount: asFiniteNumber(raw.reachableCount),
+    fastCount: asFiniteNumber(raw.fastCount),
+    unboundFreeCount: asFiniteNumber(raw.unboundFreeCount),
+    dedicated1to1Count: asFiniteNumber(raw.dedicated1to1Count),
+    sharedRiskCount: asFiniteNumber(raw.sharedRiskCount),
+    failedCount: asFiniteNumber(raw.failedCount),
+    unboundStoppedProfilesCount: asFiniteNumber(raw.unboundStoppedProfilesCount),
+  };
+}
+
+export async function autoMatchProxyVault(
+  req: ProxyVaultAutoMatchRequest,
+  signal?: AbortSignal,
+): Promise<ProxyVaultAutoMatchResult> {
+  const response = await vaultFetch("/auto-match", { method: "POST", body: req, signal });
+  const body = await parseJsonEnvelope(response);
+  const rawPairs = Array.isArray(body.pairs) ? body.pairs.filter(isRecord) : [];
+  const pairs: ProxyVaultAutoMatchPair[] = rawPairs.map((pair) => ({
+    proxyId: asString(pair.proxyId),
+    proxyLabel: sanitizeVaultMessage(asString(pair.proxyLabel)),
+    exitCountry: asString(pair.exitCountry),
+    latencyMs:
+      typeof pair.latencyMs === "number" && Number.isFinite(pair.latencyMs) && pair.latencyMs >= 0
+        ? Math.round(pair.latencyMs)
+        : null,
+    profileId: asString(pair.profileId),
+    profileName: asString(pair.profileName),
+    platform: asString(pair.platform),
+    suggestedTimezone: typeof pair.suggestedTimezone === "string" && pair.suggestedTimezone
+      ? pair.suggestedTimezone
+      : null,
+  }));
+  const dryRun = body.dryRun === true;
+  return {
+    dryRun,
+    matchedCount: dryRun ? pairs.length : asFiniteNumber(body.matchedCount, pairs.length),
+    pairs,
+    unmatchedProfilesCount: asFiniteNumber(body.unmatchedProfilesCount),
+    remainingFreeProxiesCount: asFiniteNumber(body.remainingFreeProxiesCount),
+  };
+}
+
+export async function dedupeProxyVault(
+  dryRun: boolean,
+  signal?: AbortSignal,
+): Promise<ProxyVaultDedupeResult> {
+  const response = await vaultFetch("/dedupe", { method: "POST", body: { dryRun }, signal });
+  const body = await parseJsonEnvelope(response);
+  const removableIds = Array.isArray(body.removableIds)
+    ? body.removableIds.filter((id): id is string => typeof id === "string")
+    : [];
+  return {
+    dryRun: body.dryRun === true,
+    duplicateGroups: asFiniteNumber(body.duplicateGroups),
+    removableIds,
+    removedCount: asFiniteNumber(body.removedCount),
+  };
+}
+
+export async function exportProxyVault(
+  req: ProxyVaultExportRequest,
+  signal?: AbortSignal,
+): Promise<ProxyVaultExportResult> {
+  const response = await vaultFetch("/export", { method: "POST", body: req, signal });
+  const body = await parseJsonEnvelope(response);
+  const formatRaw = asString(body.format, req.format);
+  const format: ProxyVaultExportFormat =
+    formatRaw === "uri" || formatRaw === "csv" || formatRaw === "redacted" ? formatRaw : "redacted";
+  return {
+    format,
+    count: asFiniteNumber(body.count),
+    filename: asString(body.filename, format === "csv" ? "proxy-vault-export.csv" : `proxy-vault-${format}.txt`),
+    content: asString(body.content),
   };
 }

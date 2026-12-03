@@ -30,6 +30,13 @@ import {
   type VaultProxyCheckResult,
 } from "../proxy-vault/proxy-vault-check.ts";
 import {
+  analyzeProxyVaultIntel,
+  autoMatchProxyVault,
+  dedupeProxyVault,
+  exportProxyVault,
+  type ProxyVaultExportFormat,
+} from "../proxy-vault/proxy-vault-intel.ts";
+import {
   isValidProxyVaultId,
   ProxyVaultError,
   ProxyVaultStore,
@@ -405,6 +412,86 @@ export async function handleProxyVaultRoutes(
         profileIds,
         bind: body.bind,
         defaultGroup: body.defaultGroup,
+      });
+      return noStoreJson({ ok: true, ...result });
+    }
+
+    // 7b. GET /ui/api/proxy-vault/intel (Fleet isolation score & KPI summary)
+    if (pathname === "/ui/api/proxy-vault/intel") {
+      if (req.method !== "GET") return methodNotAllowed("GET");
+      const vaultItems = vault.list({}).items;
+      const profiles = store.listProfiles();
+      const runningProfileIds = new Set(store.listLaunches().map((launch) => launch.profileId));
+      const intel = analyzeProxyVaultIntel(vaultItems, profiles, { runningProfileIds });
+      return noStoreJson({ ok: true, intel });
+    }
+
+    // 7c. POST /ui/api/proxy-vault/auto-match (Smart 1:1 zero-correlation auto-matching)
+    if (pathname === "/ui/api/proxy-vault/auto-match") {
+      if (req.method !== "POST") return methodNotAllowed("POST");
+      const body = await readJsonObject(req, true);
+      if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
+        throw new ProxyVaultError("dryRun must be a boolean.");
+      }
+      if (body.group !== undefined && typeof body.group !== "string") {
+        throw new ProxyVaultError("group must be a string.");
+      }
+      if (body.profileGroup !== undefined && typeof body.profileGroup !== "string") {
+        throw new ProxyVaultError("profileGroup must be a string.");
+      }
+      if (body.includeUnchecked !== undefined && typeof body.includeUnchecked !== "boolean") {
+        throw new ProxyVaultError("includeUnchecked must be a boolean.");
+      }
+      if (body.alignGeo !== undefined && typeof body.alignGeo !== "boolean") {
+        throw new ProxyVaultError("alignGeo must be a boolean.");
+      }
+      const result = autoMatchProxyVault(store, vault, {
+        dryRun: body.dryRun === true,
+        group: body.group,
+        profileGroup: body.profileGroup,
+        includeUnchecked: body.includeUnchecked,
+        alignGeo: body.alignGeo === true,
+      });
+      return noStoreJson({ ok: true, ...result });
+    }
+
+    // 7d. POST /ui/api/proxy-vault/dedupe (Safe unbound duplicate cleanup)
+    if (pathname === "/ui/api/proxy-vault/dedupe") {
+      if (req.method !== "POST") return methodNotAllowed("POST");
+      const body = await readJsonObject(req, true);
+      if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
+        throw new ProxyVaultError("dryRun must be a boolean.");
+      }
+      const result = dedupeProxyVault(vault, { dryRun: body.dryRun === true });
+      return noStoreJson({ ok: true, ...result });
+    }
+
+    // 7e. POST /ui/api/proxy-vault/export (Redacted or explicit full URI/CSV export)
+    if (pathname === "/ui/api/proxy-vault/export") {
+      if (req.method !== "POST") return methodNotAllowed("POST");
+      const body = await readJsonObject(req, true);
+      let ids: string[] | undefined;
+      if (body.ids !== undefined) {
+        if (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== "string")) {
+          throw new ProxyVaultError("ids must be an array of strings.");
+        }
+        ids = body.ids;
+      }
+      let group: string | undefined;
+      if (body.group !== undefined) {
+        if (typeof body.group !== "string") {
+          throw new ProxyVaultError("group must be a string.");
+        }
+        group = body.group;
+      }
+      const rawFormat = body.format === undefined ? "redacted" : body.format;
+      if (rawFormat !== "redacted" && rawFormat !== "uri" && rawFormat !== "csv") {
+        throw new ProxyVaultError("format must be redacted, uri, or csv.");
+      }
+      const result = exportProxyVault(vault, {
+        ids,
+        group,
+        format: rawFormat as ProxyVaultExportFormat,
       });
       return noStoreJson({ ok: true, ...result });
     }
