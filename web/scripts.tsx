@@ -153,6 +153,7 @@ export function ScriptsPage({ onViewRun, active = true }: { onViewRun: () => voi
   const { requestConfirm, confirmDialogNode } = useConfirmDialog();
   const [studioTab, setStudioTab] = useState<RpaStudioTab>("scripts");
   const [langFilter, setLangFilter] = useState<"all" | ScriptLanguage>("all");
+  const [scriptQuery, setScriptQuery] = useState("");
   const [scripts, setScripts] = useState<ScriptSummary[]>([]);
   const [script, setScript] = useState<ScriptRecord | null>(null);
   const [drafts] = useState(createScriptDetailsDrafts);
@@ -556,7 +557,13 @@ export function ScriptsPage({ onViewRun, active = true }: { onViewRun: () => voi
   const showScriptList = scripts.length > 0 || missingDrafts.length > 0;
   const jsCount = scripts.filter((item) => item.language === "javascript").length;
   const pyCount = scripts.filter((item) => item.language === "python").length;
-  const filteredScripts = langFilter === "all" ? scripts : scripts.filter((item) => item.language === langFilter);
+  const normalizedScriptQuery = scriptQuery.trim().toLowerCase();
+  const filteredScripts = scripts.filter((item) => {
+    if (langFilter !== "all" && item.language !== langFilter) return false;
+    if (!normalizedScriptQuery) return true;
+    return item.name.toLowerCase().includes(normalizedScriptQuery)
+      || item.description.toLowerCase().includes(normalizedScriptQuery);
+  });
   const unsavedDraftCount = new Set([...drafts.ids(), ...sourceDrafts.keys()]).size;
   const sourceLineCount = Math.max(1, activeSourceValue.split(/\r?\n/).length);
 
@@ -685,25 +692,48 @@ export function ScriptsPage({ onViewRun, active = true }: { onViewRun: () => voi
         <div className={`scripts-layout${showScriptList ? "" : " is-empty"}`}>
           {showScriptList && <aside className="scripts-list" aria-label={t("Saved scripts")}>
             {scripts.length > 0 && (
-              <div className="scripts-lang-filter" role="group" aria-label={t("Saved scripts")} data-sliding-disabled>
-                {(
-                  [
-                    { key: "all", label: t("All"), count: scripts.length },
-                    { key: "javascript", label: "JS", count: jsCount },
-                    { key: "python", label: "Python", count: pyCount },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    className={`scripts-lang-chip${langFilter === opt.key ? " active" : ""}`}
-                    aria-pressed={langFilter === opt.key}
-                    onClick={() => setLangFilter(opt.key)}
-                  >
-                    {opt.label} <span>{opt.count}</span>
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className="scripts-search-box">
+                  <AppIcon name="search" className="sm" />
+                  <input
+                    type="search"
+                    className="input scripts-search-input"
+                    aria-label={t("Search saved scripts")}
+                    placeholder={t("Search scripts…")}
+                    value={scriptQuery}
+                    onChange={(event) => setScriptQuery(event.target.value)}
+                  />
+                  {scriptQuery && (
+                    <button
+                      type="button"
+                      className="scripts-search-clear"
+                      aria-label={t("Clear search")}
+                      onClick={() => setScriptQuery("")}
+                    >
+                      <AppIcon name="close" className="xs" />
+                    </button>
+                  )}
+                </div>
+                <div className="scripts-lang-filter" role="group" aria-label={t("Saved scripts")} data-sliding-disabled>
+                  {(
+                    [
+                      { key: "all", label: t("All"), count: scripts.length },
+                      { key: "javascript", label: "JS", count: jsCount },
+                      { key: "python", label: "Python", count: pyCount },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={`scripts-lang-chip${langFilter === opt.key ? " active" : ""}`}
+                      aria-pressed={langFilter === opt.key}
+                      onClick={() => setLangFilter(opt.key)}
+                    >
+                      {opt.label} <span>{opt.count}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
             <div
               className="scripts-list-body"
@@ -720,6 +750,9 @@ export function ScriptsPage({ onViewRun, active = true }: { onViewRun: () => voi
                 {item.description && <small>{item.description}</small>}
               </button>
             ))}</div>
+            {scripts.length > 0 && filteredScripts.length === 0 && (
+              <p className="scripts-list-empty">{t("No scripts match the current filter.")}</p>
+            )}
             {missingDrafts.length > 0 && (
               <div className="script-missing-drafts">
                 <h4>{t("Unavailable script drafts")}</h4>

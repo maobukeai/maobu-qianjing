@@ -22,7 +22,10 @@ export type RpaTemplateId =
   | "cookie-warmup"
   | "batch-status-check"
   | "page-health-snapshot"
-  | "form-fill-skeleton";
+  | "form-fill-skeleton"
+  | "fingerprint-self-audit"
+  | "natural-feed-reader"
+  | "storage-hygiene-audit";
 
 export type RpaTemplateFieldType =
   | "string"
@@ -60,6 +63,8 @@ export interface RpaTemplate {
   language: ScriptLanguage;
   useCredentialsDefault: boolean;
   safetyNote?: string;
+  stepsSummary?: string[];
+  estimatedSeconds?: number;
   inputSchema: RpaTemplateField[];
   defaultInputs: Record<string, unknown>;
   source: string;
