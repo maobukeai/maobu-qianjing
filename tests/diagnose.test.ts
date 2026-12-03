@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { analyze, fingerprintProbe, loginProbe, runDiagnostics, webrtcProbe, type ProfileReport } from "../src/diagnose.ts";
+import { analyze, detectSoftwareRenderer, fingerprintProbe, loginProbe, runDiagnostics, webrtcProbe, type ProfileReport } from "../src/diagnose.ts";
 import { runInNewContext } from "node:vm";
 import { createHash, webcrypto } from "node:crypto";
 import type { Profile } from "../src/types.ts";
@@ -453,4 +453,111 @@ test("loginProbe supports generic and custom selectors alongside x.com compatibi
     },
   });
   expect(xLoggedIn).toMatchObject({ loggedIn: true, loggedOut: false });
+});
+
+test("detects automation anomalies from webdriver, residual flags, HeadlessChrome UA, and anomalous launch args", () => {
+  const a = analyze(
+    [
+      report({
+        profileId: "wd-true",
+        fingerprint: { webdriver: true, canvasHash: "h1" },
+      }),
+      report({
+        profileId: "flags-and-args",
+        launchArgs: ["--enable-automation", "--headless=new", "--disable-blink-features=AutomationControlled", "--lang=en-US"],
+        fingerprint: {
+          userAgent: "Mozilla/5.0 (Windows NT 10.0) HeadlessChrome/143.0.0.0 Safari/537.36",
+          automationFlags: ["window.cdc_adoQpoasnfa76pfcZLmcfl_Array", "window.__playwright"],
+          launchArgs: ["--use-gl=swiftshader"],
+          canvasHash: "h2",
+        },
+      }),
+      report({
+        profileId: "clean",
+        launchArgs: ["--disable-blink-features=AutomationControlled", "--window-size=1920,1080"],
+        fingerprint: {
+          userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/155.0.0.0 Safari/537.36",
+          webdriver: false,
+          automationFlags: [],
+          canvasHash: "h3",
+        },
+      }),
+    ],
+    REAL_IP,
+  );
+
+  expect(a.automationAnomalies).toHaveLength(2);
+  expect(a.automationAnomalies[0]).toEqual({
+    profileId: "wd-true",
+    reasons: ["navigator.webdriver is true"],
+  });
+  expect(a.automationAnomalies[1]!.profileId).toBe("flags-and-args");
+  expect(a.automationAnomalies[1]!.reasons).toEqual([
+    "HeadlessChrome token in User-Agent",
+    "automation flag present: window.cdc_adoQpoasnfa76pfcZLmcfl_Array",
+    "automation flag present: window.__playwright",
+    "anomalous launch arg: --enable-automation",
+    "anomalous launch arg: --headless=new",
+    "anomalous launch arg: --use-gl=swiftshader",
+  ]);
+  expect(a.verdicts.some((v) => v.includes("automation anomaly detected on 2 profile(s)"))).toBe(true);
+});
+
+test("detects SwiftShader, llvmpipe, Microsoft Basic Render, and Software Rasterizer while ignoring hardware GPUs", () => {
+  expect(detectSoftwareRenderer("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))")).toBe("SwiftShader");
+  expect(detectSoftwareRenderer("llvmpipe (LLVM 15.0.7, 256 bits)")).toBe("llvmpipe");
+  expect(detectSoftwareRenderer("ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)")).toBe("Microsoft Basic Render");
+  expect(detectSoftwareRenderer("Google Software Rasterizer")).toBe("Software Rasterizer");
+  expect(detectSoftwareRenderer("ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)")).toBeNull();
+  expect(detectSoftwareRenderer("Apple M3 Pro")).toBeNull();
+  expect(detectSoftwareRenderer(undefined)).toBeNull();
+
+  const a = analyze(
+    [
+      report({ profileId: "sw-1", fingerprint: { webglRenderer: "ANGLE (Google, SwiftShader Device)", canvasHash: "c1" } }),
+      report({ profileId: "sw-2", fingerprint: { webglRenderer: "llvmpipe (LLVM 16.0.6, 256 bits)", canvasHash: "c2" } }),
+      report({ profileId: "sw-3", fingerprint: { webglRenderer: "Microsoft Basic Render Driver", canvasHash: "c3" } }),
+      report({ profileId: "sw-4", fingerprint: { webglRenderer: "Mesa Software Rasterizer", canvasHash: "c4" } }),
+      report({ profileId: "hw-1", fingerprint: { webglRenderer: "ANGLE (AMD, AMD Radeon RX 7800 XT)", canvasHash: "c5" } }),
+    ],
+    REAL_IP,
+  );
+
+  expect(a.softwareRenderers).toEqual([
+    { profileId: "sw-1", renderer: "ANGLE (Google, SwiftShader Device)", matchedPattern: "SwiftShader" },
+    { profileId: "sw-2", renderer: "llvmpipe (LLVM 16.0.6, 256 bits)", matchedPattern: "llvmpipe" },
+    { profileId: "sw-3", renderer: "Microsoft Basic Render Driver", matchedPattern: "Microsoft Basic Render" },
+    { profileId: "sw-4", renderer: "Mesa Software Rasterizer", matchedPattern: "Software Rasterizer" },
+  ]);
+  expect(a.verdicts.some((v) => v.includes("software WebGL renderer detected on 4 profile(s)"))).toBe(true);
+});
+
+test("fingerprintProbe detects webdriver and residual automation globals on window and document", async () => {
+  const sample = await runInNewContext(`(${fingerprintProbe.toString()})()`, {
+    window: {
+      cdc_adoQpoasnfa76pfcZLmcfl_Promise: {},
+      __playwright: {},
+      __puppeteer_evaluation_script__: "1",
+      normalProp: 123,
+    },
+    navigator: {
+      userAgent: "Mozilla/5.0",
+      webdriver: true,
+    },
+    document: {
+      $cdc_asdjflasutopfhvcZLmcfl_: {},
+      documentElement: {
+        hasAttribute: (attr: string) => attr === "webdriver",
+      },
+    },
+  });
+  expect(sample.webdriver).toBe(true);
+  expect(sample.automationFlags).toEqual([
+    "navigator.webdriver",
+    "window.cdc_adoQpoasnfa76pfcZLmcfl_Promise",
+    "window.__playwright",
+    "window.__puppeteer_evaluation_script__",
+    "document.$cdc_asdjflasutopfhvcZLmcfl_",
+    "document.documentElement[webdriver]",
+  ]);
 });
