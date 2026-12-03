@@ -48,6 +48,12 @@ export interface FingerprintSample {
   mediaDevices?: { count: number; audioInput: number; videoInput: number; audioOutput: number; labelsExposed: boolean };
   speechVoices?: { count: number; defaultVoice?: string; hash?: string };
   leakIndicators?: { webrtcApiPresent: boolean; rtcIceGathererPresent: boolean; connectionType?: string };
+  /** Observed `navigator.webdriver` boolean value. */
+  webdriver?: boolean;
+  /** Observed automation globals / DOM artifacts (e.g. `window.cdc_*`, `__playwright`, `__puppeteer`). */
+  automationFlags?: string[];
+  /** Optional launch arguments observed for this browser session. */
+  launchArgs?: string[];
   errors?: Record<string, string>;
 }
 
@@ -78,6 +84,8 @@ export interface ProfileReport {
   /** Second sample after a relaunch, when --relaunch is used. */
   fingerprintRelaunch?: FingerprintSample | null;
   relaunchRequested?: boolean;
+  /** Optional launch arguments used when starting this profile. */
+  launchArgs?: string[];
   webrtcIps?: string[];
   login: LoginInfo | null;
 }
@@ -104,7 +112,20 @@ export interface Analysis {
   stability: { checked: string[]; inconclusive: string[]; notRequested: string[] };
   login: { loggedIn: string[]; loggedOut: string[]; unknown: string[] };
   screenMismatches: { profileId: string; configured: string; seen: string }[];
+  automationAnomalies: AutomationAnomaly[];
+  softwareRenderers: SoftwareRendererFinding[];
   verdicts: string[];
+}
+
+export interface AutomationAnomaly {
+  profileId: string;
+  reasons: string[];
+}
+
+export interface SoftwareRendererFinding {
+  profileId: string;
+  renderer: string;
+  matchedPattern: string;
 }
 
 export interface Collision {
@@ -136,6 +157,72 @@ function expectedPlatform(ua: string | undefined): string | null {
   return null;
 }
 
+const SOFTWARE_RENDERER_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: "SwiftShader", pattern: /\bswiftshader\b/i },
+  { label: "llvmpipe", pattern: /\bllvmpipe\b/i },
+  { label: "Microsoft Basic Render", pattern: /microsoft\s+basic\s+render/i },
+  { label: "Software Rasterizer", pattern: /software\s+rasterizer/i },
+];
+
+const SUSPICIOUS_LAUNCH_ARG_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: "--enable-automation", pattern: /^--enable-automation(?:=|$)/i },
+  { label: "--headless", pattern: /^--headless(?:=|$)/i },
+  { label: "--test-type", pattern: /^--test-type(?:=|$)/i },
+  { label: "--webdriver", pattern: /^--webdriver(?:=|$)/i },
+  { label: "--marionette", pattern: /^--marionette(?:=|$)/i },
+  { label: "--disable-gpu", pattern: /^--disable-gpu(?:=|$)/i },
+  { label: "--use-gl=swiftshader", pattern: /^--use-(?:gl|angle)=swiftshader/i },
+  { label: "--enable-unsafe-swiftshader", pattern: /^--enable-unsafe-swiftshader(?:=|$)/i },
+];
+
+/** Match an observed WebGL renderer string against known software renderers. */
+export function detectSoftwareRenderer(renderer: string | undefined): string | null {
+  if (!renderer) return null;
+  for (const entry of SOFTWARE_RENDERER_PATTERNS) {
+    if (entry.pattern.test(renderer)) return entry.label;
+  }
+  return null;
+}
+
+function detectAutomationReasons(p: ProfileReport): string[] {
+  const reasons: string[] = [];
+  const seen = new Set<string>();
+  const add = (reason: string) => {
+    if (!seen.has(reason)) {
+      seen.add(reason);
+      reasons.push(reason);
+    }
+  };
+  const fp = p.fingerprint;
+  if (fp?.webdriver === true) {
+    add("navigator.webdriver is true");
+  }
+  if (fp?.userAgent && /HeadlessChrome\//i.test(fp.userAgent)) {
+    add("HeadlessChrome token in User-Agent");
+  }
+  for (const rawFlag of fp?.automationFlags ?? []) {
+    const flag = typeof rawFlag === "string" ? rawFlag.trim() : "";
+    if (!flag) continue;
+    if (flag === "navigator.webdriver") {
+      add("navigator.webdriver is true");
+    } else {
+      add(`automation flag present: ${flag}`);
+    }
+  }
+  const combinedArgs = [...(p.launchArgs ?? []), ...(fp?.launchArgs ?? [])];
+  for (const rawArg of combinedArgs) {
+    const arg = typeof rawArg === "string" ? rawArg.trim() : "";
+    if (!arg) continue;
+    for (const entry of SUSPICIOUS_LAUNCH_ARG_PATTERNS) {
+      if (entry.pattern.test(arg)) {
+        add(`anomalous launch arg: ${arg}`);
+        break;
+      }
+    }
+  }
+  return reasons;
+}
+
 export function analyze(profiles: ProfileReport[], baselineRealIp?: string): Analysis {
   const baseline = baselineRealIp ? canonicalIp(baselineRealIp) : null;
   const a: Analysis = {
@@ -152,6 +239,8 @@ export function analyze(profiles: ProfileReport[], baselineRealIp?: string): Ana
     stability: { checked: [], inconclusive: [], notRequested: [] },
     login: { loggedIn: [], loggedOut: [], unknown: [] },
     screenMismatches: [],
+    automationAnomalies: [],
+    softwareRenderers: [],
     verdicts: [],
   };
 
@@ -232,6 +321,19 @@ export function analyze(profiles: ProfileReport[], baselineRealIp?: string): Ana
     if (p.proxyConfigured && (a.webrtcLeaks.includes(p.profileId) || a.proxy.bypassed.includes(p.profileId))) {
       a.leakIndicators.dnsRiskProfiles.push(p.profileId);
     }
+
+    const automationReasons = detectAutomationReasons(p);
+    if (automationReasons.length) {
+      a.automationAnomalies.push({ profileId: p.profileId, reasons: automationReasons });
+    }
+    const matchedSoftware = detectSoftwareRenderer(fp?.webglRenderer);
+    if (matchedSoftware && fp?.webglRenderer) {
+      a.softwareRenderers.push({
+        profileId: p.profileId,
+        renderer: fp.webglRenderer,
+        matchedPattern: matchedSoftware,
+      });
+    }
   }
   a.leakIndicators.webrtcExposed = [...a.webrtcLeaks];
 
@@ -276,6 +378,8 @@ export function analyze(profiles: ProfileReport[], baselineRealIp?: string): Ana
   const screensCompared = profiles.filter((p) => p.fingerprint?.screen && p.screenConfigured).length;
   if (a.screenMismatches.length) v.push(`⚠️  screen resolution mismatch on ${a.screenMismatches.length} profile(s): ${a.screenMismatches.map((s) => `${s.profileId} ${s.seen}≠${s.configured}`).join(", ")}`);
   else if (screensCompared) v.push(`✅ screen resolution matches the spoofed value on all ${screensCompared} profile(s)`);
+  if (a.automationAnomalies.length) v.push(`❌ automation anomaly detected on ${a.automationAnomalies.length} profile(s): ${a.automationAnomalies.map((x) => `${x.profileId} (${x.reasons.join("; ")})`).join(", ")}`);
+  if (a.softwareRenderers.length) v.push(`⚠️  software WebGL renderer detected on ${a.softwareRenderers.length} profile(s): ${a.softwareRenderers.map((x) => `${x.profileId} [${x.matchedPattern}]`).join(", ")}`);
   v.push(`login: ${a.login.loggedIn.length} signed in, ${a.login.loggedOut.length} signed out, ${a.login.unknown.length} unknown`);
 
   return a;
@@ -463,6 +567,38 @@ export async function fingerprintProbe(): Promise<FingerprintSample> {
     out.leakIndicators = { webrtcApiPresent, rtcIceGathererPresent, ...(connectionType ? { connectionType } : {}) };
   } catch (e) {
     err("leakIndicators", e);
+  }
+  try {
+    const flags: string[] = [];
+    const seenFlags = new Set<string>();
+    const pushFlag = (flag: string) => {
+      if (!seenFlags.has(flag)) {
+        seenFlags.add(flag);
+        flags.push(flag);
+      }
+    };
+    if (typeof navigator !== "undefined") {
+      const wd = (navigator as any).webdriver;
+      if (typeof wd === "boolean") out.webdriver = wd;
+      if (wd === true) pushFlag("navigator.webdriver");
+    }
+    const winKeyPattern = /^(?:\$?cdc_|__playwright|__pw_manual|__PW_inspect|__puppeteer|_phantom$|callPhantom$|__nightmare$|domAutomation(?:Controller)?$|__webdriver_|__selenium_|__driver_|__fxdriver_|_Selenium_IDE_Recorder$|_selenium$)/;
+    if (typeof window !== "undefined" && window) {
+      for (const key of Object.getOwnPropertyNames(window)) {
+        if (winKeyPattern.test(key)) pushFlag(`window.${key}`);
+      }
+    }
+    if (typeof document !== "undefined" && document) {
+      for (const key of Object.getOwnPropertyNames(document)) {
+        if (/^(?:\$?cdc_|__webdriver_|__driver_|__selenium_)/.test(key)) pushFlag(`document.${key}`);
+      }
+      if ((document as any).documentElement?.hasAttribute?.("webdriver")) {
+        pushFlag("document.documentElement[webdriver]");
+      }
+    }
+    out.automationFlags = flags;
+  } catch (e) {
+    err("automation", e);
   }
   return out;
 }
