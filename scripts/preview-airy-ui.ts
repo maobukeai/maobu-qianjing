@@ -27,6 +27,7 @@ import { buildNewProfile } from "../src/create.ts";
 import { createSyncSnapshot, writeSyncSnapshot } from "../src/encrypted-sync.ts";
 import type { Launcher } from "../src/launcher.ts";
 import { ensureStateDirectories, statePaths } from "../src/paths.ts";
+import { ProxyVaultStore } from "../src/proxy-vault/proxy-vault-store.ts";
 import { ProfileStore } from "../src/store.ts";
 import { ScriptLibrary } from "../src/scripts.ts";
 import type { Profile, ProxySpec } from "../src/types.ts";
@@ -606,7 +607,7 @@ const examples = [
   { id: "05", name: "Reddit · Research", group: "海外业务", host: "192.0.2.61", port: "1080", timezone: "Europe/London", platform: "reddit.com", country: "GB" },
   { id: "06", name: "素材采集", group: "国内运营", host: "198.51.100.72", port: "8080", timezone: "Asia/Tokyo", platform: "", country: "JP" },
   { id: "07", name: "新环境 · A", group: "临时测试", host: "", port: "", timezone: "Asia/Shanghai", platform: "", country: "CN" },
-  { id: "08", name: "新环境 · B", group: "临时测试", host: "203.0.113.89", port: "1080", timezone: "Europe/Berlin", platform: "", country: "DE" },
+  { id: "08", name: "新环境 · B", group: "临时测试", host: "", port: "", timezone: "Europe/Berlin", platform: "", country: "DE" },
 ] as const;
 
 const syntheticRuntimeDownloads = [
@@ -644,10 +645,81 @@ export async function createUiQaFixture(rows = 8, preview: { frameless?: boolean
     profile.name = index < 8 ? example.name : `${example.name} · QA ${index + 1}`;
     profile.timezone = example.timezone;
     profile.proxy = example.host ? { type: example.port === "1080" ? "socks5" : "http", host: example.host, port: example.port, user: "", pass: "" } : null;
+    if (index === 0 || index === 2) {
+      // RFC 6238 standard Base32 test vector for isolated 2FA authenticator QA; never a real account secret.
+      profile.twofa = "JBSWY3DPEHPK3PXP";
+    }
     store.upsertProfile(profile);
     return profile;
   }
   const initial = Array.from({ length: rows }, (_, index) => seed(examples[index % examples.length]!, index));
+
+  // Seed isolated Proxy Vault entries (ingested bound proxies + unbound healthy pool + 1 redundant duplicate + 1 failed)
+  // so Proxy Fleet Intelligence, Smart 1:1 Auto-Match, Dedupe, Export, and Batch Matrix Factory are rich in previews.
+  const vault = new ProxyVaultStore(store);
+  vault.ingestFromProfiles({ defaultGroup: "已绑定资产" });
+  const ingestedList = vault.list().items;
+  ingestedList.forEach((entry, idx) => {
+    const matched = examples.find((row) => row.host === entry.host);
+    vault.recordCheckResult(entry.id, {
+      status: "working",
+      latencyMs: 58 + (idx % 4) * 18,
+      ip: entry.host,
+      country: matched?.country ?? "US",
+      region: matched?.country === "JP" ? "Tokyo" : matched?.country === "GB" ? "London" : matched?.country === "SG" ? "Singapore" : "California",
+      city: matched?.country === "JP" ? "Tokyo" : matched?.country === "GB" ? "London" : matched?.country === "SG" ? "Singapore" : "San Jose",
+      rotating: false,
+      exitComparison: "different",
+    });
+  });
+  const unboundVaultSeeds = [
+    { name: "US-West · 住宅独享 #1", group: "高速独享", type: "socks5", host: "198.51.100.101", port: "1080", latencyMs: 46, country: "US", region: "California", city: "Los Angeles" },
+    { name: "US-East · 住宅独享 #2", group: "高速独享", type: "socks5", host: "198.51.100.102", port: "1080", latencyMs: 64, country: "US", region: "New York", city: "New York" },
+    { name: "JP-Tokyo · 静态独享 #3", group: "高速独享", type: "http", host: "203.0.113.103", port: "8080", latencyMs: 52, country: "JP", region: "Tokyo", city: "Tokyo" },
+    { name: "SG-Central · 静态独享 #4", group: "住宅静态", type: "http", host: "203.0.113.104", port: "8080", latencyMs: 74, country: "SG", region: "Central", city: "Singapore" },
+    { name: "DE-Frankfurt · 静态独享 #5", group: "住宅静态", type: "socks5", host: "192.0.2.105", port: "1080", latencyMs: 92, country: "DE", region: "Hesse", city: "Frankfurt" },
+    { name: "GB-London · 静态独享 #6", group: "住宅静态", type: "socks5", host: "192.0.2.106", port: "1080", latencyMs: 108, country: "GB", region: "England", city: "London" },
+  ] as const;
+  for (const item of unboundVaultSeeds) {
+    const createdVault = vault.create({
+      name: item.name,
+      group: item.group,
+      type: item.type,
+      host: item.host,
+      port: item.port,
+    });
+    vault.recordCheckResult(createdVault.id, {
+      status: "working",
+      latencyMs: item.latencyMs,
+      ip: item.host,
+      country: item.country,
+      region: item.region,
+      city: item.city,
+      rotating: false,
+      exitComparison: "different",
+    });
+  }
+  // One redundant unbound duplicate copy for Dedupe preview & verification.
+  vault.create({
+    name: "US-West · 冗余重复副本",
+    group: "高速独享",
+    type: "socks5",
+    host: "198.51.100.101",
+    port: "1080",
+  });
+  // One failed proxy so risk filters display non-zero actionable items.
+  const failedVault = vault.create({
+    name: "备用故障节点 · 待替换",
+    group: "待清理",
+    type: "http",
+    host: "192.0.2.250",
+    port: "8080",
+  });
+  vault.recordCheckResult(failedVault.id, {
+    status: "failed",
+    reason: "Synthetic connection timeout",
+    latencyMs: null,
+  });
   if (preview.syncSnapshots) {
     const folder = join(root, "isolated-snapshots");
     for (const profile of initial.slice(0, 2)) await writeSyncSnapshot(folder, createSyncSnapshot([profile]), QA_SNAPSHOT_PASSWORD);
@@ -1145,6 +1217,44 @@ async function smoke(fixture: Awaited<ReturnType<typeof createUiQaFixture>>) {
   const healRes = await post("/ui/api/settings/fingerprints/heal", { action: "heal-all" });
   assert.equal(healRes.action, "heal-all");
   assert(typeof healRes.fleet?.score === "number");
+  const totpRes = await read("/ui/api/profiles/uiqa0001/totp");
+  assert.match(totpRes.code ?? "", /^\d{6}$/);
+  assert.equal(totpRes.period, 30);
+  assert(typeof totpRes.secondsRemaining === "number" && totpRes.secondsRemaining >= 1 && totpRes.secondsRemaining <= 30);
+  const batchPreview = await post("/ui/api/profiles/batch-create", {
+    count: 3,
+    namePattern: "QA-Matrix-{index}",
+    startNumber: 1,
+    engine: "chromium",
+    chromiumRuntime: "aliasmode",
+    archetypeMode: "diverse-desktop",
+    proxyBindMode: "vault-1to1",
+    dryRun: true,
+  });
+  assert.equal(batchPreview.rows.length, 3);
+  assert.equal(batchPreview.summary.uniqueSeeds, 3);
+  const batchReal = await post("/ui/api/profiles/batch-create", {
+    count: 2,
+    namePattern: "QA-BatchReal-{index}",
+    startNumber: 1,
+    engine: "chromium",
+    chromiumRuntime: "aliasmode",
+    archetypeMode: "diverse-desktop",
+    proxyBindMode: "none",
+    dryRun: false,
+  });
+  assert.equal(batchReal.createdIds?.length, 2);
+  const batchCreatedIds = batchReal.createdIds as string[];
+  await post("/ui/api/profiles/delete", { ids: batchCreatedIds });
+  await post("/ui/api/trash/purge", { ids: batchCreatedIds });
+  const vaultIntel = await read("/ui/api/proxy-vault/intel");
+  assert(typeof vaultIntel.intel?.isolationScore === "number");
+  const autoMatchPreview = await post("/ui/api/proxy-vault/auto-match", { dryRun: true });
+  assert(Array.isArray(autoMatchPreview.pairs) && autoMatchPreview.pairs.length >= 1);
+  const dedupePreview = await post("/ui/api/proxy-vault/dedupe", { dryRun: true });
+  assert(dedupePreview.duplicateGroups >= 1 && Array.isArray(dedupePreview.removableIds) && dedupePreview.removableIds.length >= 1);
+  const exportPreview = await post("/ui/api/proxy-vault/export", { format: "redacted" });
+  assert(exportPreview.count >= 6);
   await post(`/ui/api/profiles/${created.id}/update`, { set: { name: "验收编辑环境", group: "国内运营", proxy: "192.0.2.99:8080", proxyType: "http" } });
   assert.equal((await read(`/ui/api/profiles/${created.id}`)).profile.name, "验收编辑环境");
   await post("/ui/api/proxy/check", { proxy: { type: "http", host: "192.0.2.99", port: "8080" } });
@@ -1218,6 +1328,9 @@ async function smoke(fixture: Awaited<ReturnType<typeof createUiQaFixture>>) {
   const runStatus = await scriptRequest("/ui/api/scripts/run");
   assert.equal(runStatus.status, 200);
   assert.equal((await runStatus.json()).run, null);
+  const templateRes = await scriptRequest("/ui/api/scripts/templates");
+  assert.equal(templateRes.status, 200);
+  assert.equal((await templateRes.json()).templates.length, 7);
   assert.equal((await scriptRequest("/ui/api/scripts/python-runtime")).status, 200);
   for (const path of ["/ui/api/scripts/run", "/ui/api/scripts/stop", "/ui/api/scripts/python-runtime", "/ui/api/runtime/install", "/ui/api/runtimes/python/install"]) {
     const blocked = await scriptRequest(path, { method: "POST", body: JSON.stringify({ scriptId: fixture.fixtureScriptId, profileIds: ["uiqa0001"], inputs: {}, useCredentials: false }) });

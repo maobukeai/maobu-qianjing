@@ -1649,6 +1649,8 @@ button[aria-busy="true"] > .icon { animation: busy-turn 1.2s linear infinite; }
   .proxy-paste-row > .fld { flex-basis: 100%; }
   .authrow { flex-wrap: wrap; }
   .modal-head .mono { max-width: 100px; }
+  .page-heading { flex-wrap: wrap; }
+  .page-actions { justify-content: flex-start; max-width: 100%; }
   .page-actions .btn { padding-left: 8px; padding-right: 8px; }
 }
 @media (pointer: coarse) {

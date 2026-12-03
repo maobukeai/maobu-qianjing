@@ -14,6 +14,7 @@ import { assignExtensionBulk, cancelRuntimeDownloads, closeProfile, convertMobil
 import { useAppLockController } from "./app-lock-api.ts";
 import { AppLockScreen } from "./app-lock-screen.tsx";
 import { backgroundScriptRuns, useBackgroundScriptRun } from "./background-script-run.tsx";
+import { BatchCreateModal } from "./batch-create-modal.tsx";
 import { BulkProfileTaskPanel } from "./bulk-profile-task-panel.tsx";
 import { createBulkProfileTask, type BulkProfileAction, type BulkProfileTask, type BulkProfileTaskSnapshot } from "./bulk-profile-task.ts";
 import { CommandPalette, type CommandPaletteCommand } from "./command-palette.tsx";
@@ -336,6 +337,7 @@ function App() {
       (heading ?? document.getElementById("profiles-page-title"))?.focus();
     });
   };
+  const [batchCreateOpen, setBatchCreateOpen] = useState(false);
   const [packageExportOpen, setPackageExportOpen] = useState(false), [packageImportOpen, setPackageImportOpen] = useState(false), [packageImportFile, setPackageImportFile] = useState<File | null>(null);
   const openPackageImport = useCallback((file?: File | null) => { setPackageImportFile(file ?? null); setPackageImportOpen(true); }, []);
   useEffect(() => { setLocatedProfileIds(null); setSelectedTags([]); setTagMode("any"); }, [currentWorkspaceId]);
@@ -546,7 +548,7 @@ function App() {
     onLoadRoster: load, onRefreshImportedProfiles: refreshImportedProfiles, onActionError: setActionErr, onFlash: flash, onOpenProfilesView: () => setView("profiles"), t,
   });
   const [externalUrlQueue, setExternalUrlQueue] = useState<Array<{ url: string; hostname: string }>>([]);
-  const reuseCanOpen = view === "profiles" && !createModal.showCreate && !editModal.editId && !importModal.showBulk && !showUpdate && !cookieTargets && !importModal.pendingView
+  const reuseCanOpen = view === "profiles" && !createModal.showCreate && !batchCreateOpen && !editModal.editId && !importModal.showBulk && !showUpdate && !cookieTargets && !importModal.pendingView
     && !movingFolder && !logs.state && !scriptRunOpen && !commandOpen && !shortcutHelpOpen && !tagsTarget && !showDiag && !resourceDrawerOpen && !windowSyncOpen && !packageExportOpen && !packageImportOpen && externalUrlQueue.length === 0;
   useSyncReuseCanOpen(createModal, reuseCanOpen);
 
@@ -1831,6 +1833,7 @@ function App() {
   const paletteCommands: CommandPaletteCommand[] = [
     { id: "profiles", label: "Profiles", keywords: ["环境", "列表", "roster"], run: () => setView("profiles") },
     { id: "new-profile", label: "New Profile", keywords: ["创建", "新建", "create"], run: createModal.openCreate },
+    { id: "batch-create", label: "Batch create environments", keywords: ["批量", "矩阵", "创建", "batch", "matrix", "factory", "create"], run: () => setBatchCreateOpen(true) },
     { id: "import", label: "Import profiles", keywords: ["导入", "adspower", "csv", "xlsx"], run: importModal.openBulk },
     { id: "import-package", label: "Import encrypted profile package (.mqprofile)", keywords: ["导入", "加密包", "mqprofile", "package", "import"], run: () => openPackageImport(null) },
     { id: "search", label: "Search profiles", keywords: ["搜索", "查找", "find"], run: focusProfileSearch },
@@ -2074,6 +2077,7 @@ function App() {
                     <h1 id="profiles-page-title" tabIndex={-1}>{t("Environments")}</h1>
                     <div className="page-actions">
                       <button className="btn" title={t("Import profiles from AdsPower, GoLogin, Multilogin, Donut, and other readable exports")} onClick={importModal.openBulk}><Icon name="fileImport" className="sm" />{t("Import profiles")}</button>
+                      <button type="button" className="btn" onClick={() => setBatchCreateOpen(true)}><Icon name="copy" className="sm" />{t("Batch create")}</button>
                       <button className="btn primary" onClick={createModal.openCreate}><Icon name="plus" className="sm" />{t("New Profile")}</button>
                     </div>
                   </div>
@@ -2255,6 +2259,15 @@ function App() {
         {groupNavigation}
         <MoveFolderModal movingFolder={movingFolder} folderParent={folderParent} folderMoveBusy={folderMoveBusy} folderMoveErr={folderMoveErr} tree={tree} onParentChange={(value) => { setFolderParent(value); setFolderMoveErr(null); }} onClose={() => { if (!folderMoveBusy) setMovingFolder(null); }} onCommit={() => void commitFolderMove()} />
         <ProfileCreateModal controller={createModal} appMode={appMode} existingGroups={existingGroups} windowChrome={windowChrome} editorScroll={editorScroll} />
+        <BatchCreateModal
+          open={batchCreateOpen}
+          onClose={() => setBatchCreateOpen(false)}
+          groups={existingGroups}
+          onCreated={async (result) => {
+            await load();
+            flash(t("Created {count} environments", { count: result.createdIds?.length ?? result.summary.total }), "success");
+          }}
+        />
         <ProfileEditModal controller={editModal} existingGroups={existingGroups} windowChrome={windowChrome} editorScroll={editorScroll} onFlash={flash} />
         <ProfileImportModal controller={importModal} existingGroups={existingGroups} />
         <ProfilePackageExportModal open={packageExportOpen} selectedIds={[...selected]} onClose={() => setPackageExportOpen(false)} onExported={(summary) => flash(t("Exported {count} environments", { count: summary.profileCount }))} />
