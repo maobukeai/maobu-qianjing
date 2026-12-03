@@ -12,7 +12,7 @@ import { useOptionalWorkspaceOperations, type WorkspaceOperationCoordinator } fr
 import { ASSISTANT_SERVICE_LABELS, readAssistantServices, requiresAssistantServiceKey, saveAssistantService, setDefaultAssistantService, type AssistantServicesCatalog, type AssistantServiceView } from "./assistant-services-api.ts";
 import { AssistantApiSidebar } from "./assistant-api-sidebar.tsx";
 import { AssistantProposalCard } from "./assistant-proposal-card.tsx";
-import { AppIcon } from "./ui-primitives.tsx";
+import { AppIcon, type IconName } from "./ui-primitives.tsx";
 
 interface ChatMessage { id: number; role: "user" | "assistant"; content: string; model?: string; durationMs?: number; overview?: boolean; proposalMode?: boolean; proposal?: CompiledProposalView | null; proposalParseError?: string; source?: AssistantTaskSource }
 interface AssistantThread { id: string; title: string; updatedAt: number; history: ChatMessage[]; taskSource: AssistantTaskSource | null; historyBoundary: number }
@@ -20,6 +20,43 @@ export interface AssistantTaskSource { title: string; description?: string; retu
 export interface AssistantDraftSuggestion { id: number; text: string; source?: AssistantTaskSource }
 type TaskPhase = "draft" | "waiting" | "complete" | "failed" | "cancelled";
 const MESSAGE_BYTES = 8 * 1024;
+interface ExpertPlaybook {
+  id: string;
+  icon: IconName;
+  title: string;
+  description: string;
+  prompt: string;
+}
+export const EXPERT_PLAYBOOKS: readonly ExpertPlaybook[] = [
+  {
+    id: "anti-association-audit",
+    icon: "shieldCheck",
+    title: "Anti-association audit",
+    description: "Check fingerprint isolation, timezone/language alignment, and shared-proxy risks.",
+    prompt: "Run an anti-association audit checklist for my browser profiles: inspect fingerprint isolation (Canvas, WebGL, Audio, WebRTC), verify timezone/language/geolocation alignment with each proxy exit IP, and flag any cross-account proxy sharing risks on the same platform.",
+  },
+  {
+    id: "proxy-allocation-plan",
+    icon: "globe",
+    title: "1:1 proxy allocation plan",
+    description: "Plan dedicated vs. rotating proxy groups and risk-isolation rules by platform.",
+    prompt: "Help me design a 1:1 proxy allocation plan grouped by business platform. Recommend when to assign dedicated static residential IPs versus rotating proxies, define strict per-group isolation rules, and outline a pre-launch proxy validation checklist.",
+  },
+  {
+    id: "playwright-warmup-draft",
+    icon: "terminal",
+    title: "Playwright warm-up draft",
+    description: "Generate a natural-scrolling and cookie warm-up script draft for the RPA workshop.",
+    prompt: "Draft a Playwright warm-up script for the RPA workshop that performs natural scrolling, randomized dwell pauses, safe navigation, and cookie warm-up without hardcoding credentials. Ask for target URLs and dwell settings if missing.",
+  },
+  {
+    id: "launch-network-triage",
+    icon: "activity",
+    title: "Launch & network triage",
+    description: "Troubleshoot local proxy handshakes, timezone sync, and profile startup issues.",
+    prompt: "Walk me through a systematic launch and network triage checklist: diagnose local SOCKS5/HTTP proxy handshakes, verify DNS and WebRTC leak protection, check timezone sync mismatches, and isolate profile startup failures step by step.",
+  },
+];
 const EXAMPLES = [
   { title: "Plan a browser workflow", prompt: "Help me plan a repeatable browser testing workflow. Break it into clear steps and explain which steps can use MCP." },
   { title: "Draft a Playwright script", prompt: "Draft a Playwright script that checks the title and accessibility of my own test website. Ask for the website URL if it is missing." },
@@ -634,6 +671,17 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
     const previous = cancellationOwner.current;
     if (ownsSession() && previous?.status === "unconfirmed") askCancellation(previous.id, previous.reason);
   }
+  function fillPlaybookDraft(content: string) {
+    if (!ownsSession() || !activePage.current || sending || activeRequest.current) return;
+    if (new TextEncoder().encode(content).length > MESSAGE_BYTES) {
+      setError("Keep each message within 8 KiB.");
+      return;
+    }
+    updateDraft(content);
+    setError("");
+    setNotice("Text added to your draft. Review it before sending.");
+    input.current?.focus();
+  }
   function reuseMessage(content: string, source?: AssistantTaskSource) {
     if (!ownsSession() || !activePage.current || sending || activeRequest.current) return;
     const existing = currentDraft.current;
@@ -906,6 +954,32 @@ function LocalAssistantSession({ active, autoLoadDefaultModel = false, onOpenMcp
             <span className="assistant-welcome-mark"><AppIcon name="bot" /></span>
             <h2>{t("What would you like to work on?")}</h2>
             <p className="assistant-welcome-sub">{t("Supports Markdown code blocks, / commands, and workspace context sharing")}</p>
+            <div className="assistant-playbooks-wrap">
+              <div className="assistant-playbooks-head">
+                <span>{t("Quick expert playbooks")}</span>
+                <small>{t("Click to fill draft — never auto-sends")}</small>
+              </div>
+              <div className="assistant-playbooks" role="group" aria-label={t("Quick expert playbooks")}>
+                {EXPERT_PLAYBOOKS.map(playbook => (
+                  <button
+                    key={playbook.id}
+                    type="button"
+                    className="assistant-playbook-card"
+                    data-assistant-playbook={playbook.id}
+                    onClick={() => fillPlaybookDraft(t(playbook.prompt))}
+                  >
+                    <span className="assistant-playbook-icon" aria-hidden="true">
+                      <AppIcon name={playbook.icon} className="sm" />
+                    </span>
+                    <span className="assistant-playbook-body">
+                      <strong>{t(playbook.title)}</strong>
+                      <span className="assistant-playbook-desc">{t(playbook.description)}</span>
+                    </span>
+                    <AppIcon name="chevronRight" className="sm assistant-playbook-arrow" />
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="assistant-examples">
               {EXAMPLES.map(example => <button key={example.title} type="button" disabled={sending || loading} onClick={() => reuseMessage(t(example.prompt))}>
                 <span>{t(example.title)}</span><AppIcon name="chevronRight" className="sm" />

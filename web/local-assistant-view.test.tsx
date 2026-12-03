@@ -1,7 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { Window } from "happy-dom";
+import * as React from "react";
+import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nProvider } from "./i18n.tsx";
-import { LocalAssistantPage } from "./local-assistant.tsx";
+import { EXPERT_PLAYBOOKS, LocalAssistantPage } from "./local-assistant.tsx";
 
 type ElementView = { tag: string; attrs: Record<string, string> };
 async function elementsIn(html: string, selector = "*"): Promise<ElementView[]> {
@@ -84,5 +87,80 @@ describe("local assistant initial view", () => {
     expect(action.attrs.type).toBe("button");
     expect(action.attrs.disabled).toBeUndefined();
     expect(opened).toBe(0);
+  });
+
+  test("empty conversation renders 4 enabled Quick Expert Playbook cards with type=button", async () => {
+    const html = render();
+    const cards = await elementsIn(html, "button[data-assistant-playbook]");
+    expect(cards).toHaveLength(4);
+    expect(cards.every(card => card.attrs.type === "button")).toBe(true);
+    expect(cards.every(card => !Object.hasOwn(card.attrs, "disabled"))).toBe(true);
+    for (const playbook of EXPERT_PLAYBOOKS) {
+      expect(html).toContain(playbook.title.replaceAll("&", "&amp;"));
+    }
+  });
+
+  test("clicking a Quick Expert Playbook fills the draft, focuses input, and sends zero requests", async () => {
+    const dom = new Window({ url: "http://127.0.0.1/" });
+    dom.localStorage.setItem("aliasmode.shell.language", "en-US");
+    const prev = new Map<string, PropertyDescriptor | undefined>();
+    const setGlobal = (key: string, value: unknown) => {
+      prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    };
+    const fetchCalls: string[] = [];
+    const fakeFetch = Object.assign(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://127.0.0.1").pathname;
+      fetchCalls.push(path);
+      if (path === "/ui/api/shell-language") return Response.json({ ok: true, language: "en-US" });
+      throw new Error(`Unexpected request ${path}`);
+    }, { preconnect: globalThis.fetch.preconnect });
+    setGlobal("window", dom);
+    setGlobal("document", dom.document);
+    setGlobal("navigator", dom.navigator);
+    setGlobal("localStorage", dom.localStorage);
+    setGlobal("HTMLElement", dom.HTMLElement);
+    setGlobal("HTMLTextAreaElement", dom.HTMLTextAreaElement);
+    setGlobal("Element", dom.Element);
+    setGlobal("Node", dom.Node);
+    setGlobal("Event", dom.Event);
+    setGlobal("MouseEvent", dom.MouseEvent);
+    setGlobal("fetch", fakeFetch);
+    setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const { createRoot } = await import("react-dom/client");
+    const rawContainer = dom.document.createElement("div");
+    dom.document.body.appendChild(rawContainer);
+    const container = rawContainer as unknown as HTMLElement;
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<I18nProvider><LocalAssistantPage active /></I18nProvider>);
+      });
+      await act(async () => { await new Promise(r => setTimeout(r, 15)); });
+      const initialCalls = fetchCalls.filter(path => path !== "/ui/api/shell-language");
+      expect(initialCalls).toHaveLength(0);
+
+      const cards = [...container.querySelectorAll<HTMLButtonElement>("button[data-assistant-playbook]")];
+      expect(cards).toHaveLength(4);
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+
+      for (let i = 0; i < EXPERT_PLAYBOOKS.length; i++) {
+        await act(async () => { cards[i]!.click(); });
+        expect(textarea.value).toBe(EXPERT_PLAYBOOKS[i]!.prompt);
+        expect(dom.document.activeElement as unknown).toBe(textarea);
+      }
+
+      expect(container.querySelectorAll(".assistant-message")).toHaveLength(0);
+      expect(fetchCalls.filter(path => path !== "/ui/api/shell-language")).toHaveLength(0);
+    } finally {
+      await act(async () => { root.unmount(); await new Promise(r => setTimeout(r, 15)); });
+      await dom.happyDOM.waitUntilComplete();
+      await dom.close();
+      for (const [k, desc] of prev) {
+        if (desc) Object.defineProperty(globalThis, k, desc);
+        else Reflect.deleteProperty(globalThis, k);
+      }
+    }
   });
 });
