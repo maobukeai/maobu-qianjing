@@ -130,6 +130,85 @@ const DEFAULT_BACKEND: WindowControlBackend = {
   injectSyncTexts: (req) => injectSyncTexts(req),
 };
 
+export const WINDOW_SYNC_PREFS_STORAGE_KEY = "maobu.windowSyncPrefs";
+
+export interface WindowSyncPrefs {
+  monitorTarget: string;
+  customCols: string;
+  customRows: string;
+  gapPx: string;
+  paddingPx: string;
+  syncMouseClick: boolean;
+  syncMouseMove: boolean;
+  syncScroll: boolean;
+  syncKeyboard: boolean;
+  jitterMinMs: string;
+  jitterMaxMs: string;
+  clickPosJitterPx: string;
+}
+
+export const DEFAULT_WINDOW_SYNC_PREFS: WindowSyncPrefs = {
+  monitorTarget: "primary",
+  customCols: "2",
+  customRows: "2",
+  gapPx: "8",
+  paddingPx: "8",
+  syncMouseClick: true,
+  syncMouseMove: false,
+  syncScroll: true,
+  syncKeyboard: true,
+  jitterMinMs: "15",
+  jitterMaxMs: "85",
+  clickPosJitterPx: "2",
+};
+
+function boundedIntString(raw: unknown, min: number, max: number, fallback: string): string {
+  const numeric = typeof raw === "number" ? raw : typeof raw === "string" ? Number.parseInt(raw, 10) : Number.NaN;
+  if (!Number.isFinite(numeric)) return fallback;
+  return String(Math.max(min, Math.min(max, Math.round(numeric))));
+}
+
+export function readWindowSyncPrefs(): WindowSyncPrefs {
+  try {
+    if (typeof localStorage === "undefined") return { ...DEFAULT_WINDOW_SYNC_PREFS };
+    const raw = localStorage.getItem(WINDOW_SYNC_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_WINDOW_SYNC_PREFS };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...DEFAULT_WINDOW_SYNC_PREFS };
+    }
+    const monitorTarget =
+      typeof parsed.monitorTarget === "string" && parsed.monitorTarget.trim().length > 0 && parsed.monitorTarget.length <= 128
+        ? parsed.monitorTarget.trim()
+        : DEFAULT_WINDOW_SYNC_PREFS.monitorTarget;
+    return {
+      monitorTarget,
+      customCols: boundedIntString(parsed.customCols, 1, 12, DEFAULT_WINDOW_SYNC_PREFS.customCols),
+      customRows: boundedIntString(parsed.customRows, 1, 12, DEFAULT_WINDOW_SYNC_PREFS.customRows),
+      gapPx: boundedIntString(parsed.gapPx, 0, 32, DEFAULT_WINDOW_SYNC_PREFS.gapPx),
+      paddingPx: boundedIntString(parsed.paddingPx, 0, 64, DEFAULT_WINDOW_SYNC_PREFS.paddingPx),
+      syncMouseClick: typeof parsed.syncMouseClick === "boolean" ? parsed.syncMouseClick : DEFAULT_WINDOW_SYNC_PREFS.syncMouseClick,
+      syncMouseMove: typeof parsed.syncMouseMove === "boolean" ? parsed.syncMouseMove : DEFAULT_WINDOW_SYNC_PREFS.syncMouseMove,
+      syncScroll: typeof parsed.syncScroll === "boolean" ? parsed.syncScroll : DEFAULT_WINDOW_SYNC_PREFS.syncScroll,
+      syncKeyboard: typeof parsed.syncKeyboard === "boolean" ? parsed.syncKeyboard : DEFAULT_WINDOW_SYNC_PREFS.syncKeyboard,
+      jitterMinMs: boundedIntString(parsed.jitterMinMs, 0, 500, DEFAULT_WINDOW_SYNC_PREFS.jitterMinMs),
+      jitterMaxMs: boundedIntString(parsed.jitterMaxMs, 0, 1000, DEFAULT_WINDOW_SYNC_PREFS.jitterMaxMs),
+      clickPosJitterPx: boundedIntString(parsed.clickPosJitterPx, 0, 4, DEFAULT_WINDOW_SYNC_PREFS.clickPosJitterPx),
+    };
+  } catch {
+    return { ...DEFAULT_WINDOW_SYNC_PREFS };
+  }
+}
+
+export function persistWindowSyncPrefs(prefs: WindowSyncPrefs): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(WINDOW_SYNC_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or restricted storage errors.
+  }
+}
+
 export interface WindowSyncPanelProps {
   open: boolean;
   onClose: () => void;
@@ -159,23 +238,55 @@ export function WindowSyncPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const initialPrefs = useMemo(() => readWindowSyncPrefs(), []);
+
   // Layout options
-  const [monitorTarget, setMonitorTarget] = useState<string>("primary");
-  const [customCols, setCustomCols] = useState("2");
-  const [customRows, setCustomRows] = useState("2");
-  const [gapPx, setGapPx] = useState("8");
-  const [paddingPx, setPaddingPx] = useState("8");
+  const [monitorTarget, setMonitorTarget] = useState<string>(initialPrefs.monitorTarget);
+  const [customCols, setCustomCols] = useState(initialPrefs.customCols);
+  const [customRows, setCustomRows] = useState(initialPrefs.customRows);
+  const [gapPx, setGapPx] = useState(initialPrefs.gapPx);
+  const [paddingPx, setPaddingPx] = useState(initialPrefs.paddingPx);
 
   // Syncer configuration
   const [masterId, setMasterId] = useState<string>("");
   const [slaveIds, setSlaveIds] = useState<Set<string>>(new Set());
-  const [syncMouseClick, setSyncMouseClick] = useState(true);
-  const [syncMouseMove, setSyncMouseMove] = useState(false);
-  const [syncScroll, setSyncScroll] = useState(true);
-  const [syncKeyboard, setSyncKeyboard] = useState(true);
-  const [jitterMinMs, setJitterMinMs] = useState("15");
-  const [jitterMaxMs, setJitterMaxMs] = useState("85");
-  const [clickPosJitterPx, setClickPosJitterPx] = useState("2");
+  const [syncMouseClick, setSyncMouseClick] = useState(initialPrefs.syncMouseClick);
+  const [syncMouseMove, setSyncMouseMove] = useState(initialPrefs.syncMouseMove);
+  const [syncScroll, setSyncScroll] = useState(initialPrefs.syncScroll);
+  const [syncKeyboard, setSyncKeyboard] = useState(initialPrefs.syncKeyboard);
+  const [jitterMinMs, setJitterMinMs] = useState(initialPrefs.jitterMinMs);
+  const [jitterMaxMs, setJitterMaxMs] = useState(initialPrefs.jitterMaxMs);
+  const [clickPosJitterPx, setClickPosJitterPx] = useState(initialPrefs.clickPosJitterPx);
+
+  useEffect(() => {
+    persistWindowSyncPrefs({
+      monitorTarget,
+      customCols,
+      customRows,
+      gapPx,
+      paddingPx,
+      syncMouseClick,
+      syncMouseMove,
+      syncScroll,
+      syncKeyboard,
+      jitterMinMs,
+      jitterMaxMs,
+      clickPosJitterPx,
+    });
+  }, [
+    monitorTarget,
+    customCols,
+    customRows,
+    gapPx,
+    paddingPx,
+    syncMouseClick,
+    syncMouseMove,
+    syncScroll,
+    syncKeyboard,
+    jitterMinMs,
+    jitterMaxMs,
+    clickPosJitterPx,
+  ]);
 
   // Differentiated text injection
   const [injectMode, setInjectMode] = useState<TextInjectMode>("per_line_ordered");
@@ -551,6 +662,153 @@ export function WindowSyncPanel({
                 </select>
               </label>
 
+              {monitors.length > 0 && (
+                <div className="wsync-monitor-badges" role="group" aria-label={t("Detected monitors")}>
+                  {monitors.map((mon) => {
+                    const dim = rectDimensions(mon.workArea);
+                    const selected = monitorTarget === mon.id || (monitorTarget === "primary" && mon.isPrimary);
+                    return (
+                      <button
+                        key={mon.id}
+                        type="button"
+                        className={`wsync-monitor-badge${selected ? " is-selected" : ""}`}
+                        aria-pressed={monitorTarget === mon.id}
+                        disabled={!desktopSupported || busy}
+                        onClick={() => setMonitorTarget(mon.id)}
+                      >
+                        <span className="wsync-monitor-name">{mon.name}</span>
+                        <span className="wsync-monitor-spec">
+                          {dim.width}×{dim.height}
+                        </span>
+                        <span className="wsync-monitor-dpi">
+                          {mon.isPrimary
+                            ? t("Primary · {scale}%", { scale: mon.scalePercent })
+                            : t("{scale}% DPI", { scale: mon.scalePercent })}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="wsync-quick-presets" role="group" aria-label={t("Quick layout presets")}>
+                <button
+                  type="button"
+                  className="wsync-quick-chip"
+                  disabled={!desktopSupported || busy || runningCandidates.length === 0}
+                  onClick={() => {
+                    setCustomCols("2");
+                    setCustomRows("2");
+                    void executeArrange(
+                      {
+                        mode: "custom_grid",
+                        monitor: monitorTarget,
+                        cols: 2,
+                        rows: 2,
+                        gapPx: clampNum(gapPx, 0, 32, 8),
+                        paddingPx: clampNum(paddingPx, 0, 64, 8),
+                        restoreMinimized: true,
+                      },
+                      "2×2 Grid",
+                    );
+                  }}
+                >
+                  {t("2×2 Grid")}
+                </button>
+                <button
+                  type="button"
+                  className="wsync-quick-chip"
+                  disabled={!desktopSupported || busy || runningCandidates.length === 0}
+                  onClick={() => {
+                    setCustomCols("3");
+                    setCustomRows("2");
+                    void executeArrange(
+                      {
+                        mode: "custom_grid",
+                        monitor: monitorTarget,
+                        cols: 3,
+                        rows: 2,
+                        gapPx: clampNum(gapPx, 0, 32, 8),
+                        paddingPx: clampNum(paddingPx, 0, 64, 8),
+                        restoreMinimized: true,
+                      },
+                      "3×2 Grid",
+                    );
+                  }}
+                >
+                  {t("3×2 Grid")}
+                </button>
+                <button
+                  type="button"
+                  className="wsync-quick-chip"
+                  disabled={!desktopSupported || busy || runningCandidates.length === 0}
+                  onClick={() => {
+                    setCustomCols("4");
+                    setCustomRows("3");
+                    void executeArrange(
+                      {
+                        mode: "custom_grid",
+                        monitor: monitorTarget,
+                        cols: 4,
+                        rows: 3,
+                        gapPx: clampNum(gapPx, 0, 32, 8),
+                        paddingPx: clampNum(paddingPx, 0, 64, 8),
+                        restoreMinimized: true,
+                      },
+                      "4×3 Grid",
+                    );
+                  }}
+                >
+                  {t("4×3 Grid")}
+                </button>
+                <button
+                  type="button"
+                  className="wsync-quick-chip"
+                  disabled={!desktopSupported || busy || runningCandidates.length === 0}
+                  onClick={() =>
+                    void executeArrange(
+                      {
+                        mode: "master_detail",
+                        monitor: monitorTarget,
+                        masterProfileId: masterId || runningCandidates[0]?.profileId,
+                        gapPx: clampNum(gapPx, 0, 32, 8),
+                        paddingPx: clampNum(paddingPx, 0, 64, 8),
+                        restoreMinimized: true,
+                      },
+                      "Master + Stack",
+                    )
+                  }
+                >
+                  {t("Master + Stack")}
+                </button>
+                <button
+                  type="button"
+                  className="wsync-quick-chip"
+                  disabled={!desktopSupported || busy || runningCandidates.length === 0}
+                  onClick={() =>
+                    void executeArrange(
+                      { mode: "cascade", monitor: monitorTarget, cascadeOffsetPx: 32, restoreMinimized: true },
+                      "Cascade",
+                    )
+                  }
+                >
+                  {t("Cascade")}
+                </button>
+                <button
+                  type="button"
+                  className="wsync-quick-chip"
+                  disabled={!desktopSupported || busy || runningCandidates.length === 0}
+                  onClick={() =>
+                    void executeArrange(
+                      { mode: "gather", monitor: monitorTarget, gatherAction: "stack_center" },
+                      "Center Stack",
+                    )
+                  }
+                >
+                  {t("Center Stack")}
+                </button>
+              </div>
+
               <div className="wsync-preset-grid">
                 <button
                   type="button"
@@ -763,30 +1021,32 @@ export function WindowSyncPanel({
               <div>
                 <div className="wsync-section-head" style={{ marginBottom: "6px" }}>
                   <span>{t("Slave windows ({count} selected)", { count: slaveIds.size })}</span>
-                  <div className="wsync-actions-row">
-                    <button
-                      type="button"
-                      className="btn xs ghost"
-                      disabled={!desktopSupported || slaveCandidates.length === 0}
-                      onClick={() => {
-                        const all = new Set(slaveCandidates.map((c) => c.profileId));
-                        setSlaveIds(all);
-                        if (syncState.active && all.size > 0) {
-                          void backend.updateSyncSlaves([...all]).then(onSyncStateChange).catch(() => {});
-                        }
-                      }}
-                    >
-                      {t("Select all")}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn xs ghost"
-                      disabled={!desktopSupported || slaveIds.size === 0 || syncState.active}
-                      onClick={() => setSlaveIds(new Set())}
-                    >
-                      {t("Clear")}
-                    </button>
-                  </div>
+                  {runningCandidates.length > 1 && (
+                    <div className="wsync-actions-row">
+                      <button
+                        type="button"
+                        className="btn xs ghost"
+                        disabled={!desktopSupported || slaveCandidates.length === 0}
+                        onClick={() => {
+                          const all = new Set(slaveCandidates.map((c) => c.profileId));
+                          setSlaveIds(all);
+                          if (syncState.active && all.size > 0) {
+                            void backend.updateSyncSlaves([...all]).then(onSyncStateChange).catch(() => {});
+                          }
+                        }}
+                      >
+                        {t("Select all running slaves")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn xs ghost"
+                        disabled={!desktopSupported || slaveIds.size === 0 || syncState.active}
+                        onClick={() => setSlaveIds(new Set())}
+                      >
+                        {t("Clear slaves")}
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="wsync-slave-list">
                   {slaveCandidates.length === 0 ? (

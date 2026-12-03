@@ -1,7 +1,34 @@
 import { expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nProvider } from "./i18n.tsx";
-import { createWindowChromeController, DesktopStartupBar, isWindowChromeEnabled, useWindowChrome, WindowActionError, WindowControls, windowMouseAction, type WindowChrome, type WindowChromeNative, type WindowChromeStatus } from "./window-chrome.tsx";
+import {
+  applyUiZoom,
+  createWindowChromeController,
+  DesktopStartupBar,
+  fetchDesktopWindowPrefs,
+  hasDesktopTrayEventHost,
+  isWindowChromeEnabled,
+  normalizeUiZoom,
+  persistUiZoom,
+  readUiZoom,
+  setWindowAlwaysOnTop,
+  setWindowCloseToTray,
+  stepUiZoom,
+  subscribeDesktopTrayAction,
+  UI_ZOOM_LEVELS,
+  UI_ZOOM_STORAGE_KEY,
+  useDesktopWindowPrefs,
+  useWindowChrome,
+  WindowActionError,
+  WindowControls,
+  windowMouseAction,
+  type DesktopWindowPrefsController,
+  type WindowChrome,
+  type WindowChromeNative,
+  type WindowChromeStatus,
+} from "./window-chrome.tsx";
 
 const noop = () => {};
 async function settle() { for (let index = 0; index < 8; index++) await Promise.resolve(); }
@@ -133,4 +160,177 @@ test("window controls announce maximize versus restore and native errors remain 
   expect(error).toContain("Window action could not be completed. Please try again.");
   expect(error).toContain('aria-label="Dismiss error"');
   expect(error).not.toContain("private native error");
+});
+
+test("UI zoom helpers normalize, step, persist, and only touch documentElement.style.zoom away from 100%", () => {
+  expect([...UI_ZOOM_LEVELS]).toEqual([85, 90, 100, 110, 125]);
+  expect(normalizeUiZoom("110")).toBe(110);
+  expect(normalizeUiZoom(999)).toBe(100);
+  expect(normalizeUiZoom(null)).toBe(100);
+  expect(stepUiZoom(100, 1)).toBe(110);
+  expect(stepUiZoom(125, 1)).toBe(125);
+  expect(stepUiZoom(100, -1)).toBe(90);
+  expect(stepUiZoom(85, -1)).toBe(85);
+  expect(stepUiZoom(110, 0)).toBe(110);
+
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const store = new Map<string, string>();
+  const fakeStyle: { zoom?: string } = {};
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, val: string) => { store.set(key, val); },
+    },
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { documentElement: { style: fakeStyle } },
+  });
+  try {
+    expect(readUiZoom()).toBe(100);
+    persistUiZoom(110);
+    expect(store.get(UI_ZOOM_STORAGE_KEY)).toBe("110");
+    expect(readUiZoom()).toBe(110);
+    applyUiZoom(110);
+    expect(fakeStyle.zoom).toBe("110%");
+    applyUiZoom(100);
+    expect(fakeStyle.zoom).toBe("");
+  } finally {
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+    if (prevDoc) Object.defineProperty(globalThis, "document", prevDoc);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("desktop window prefs & tray subscription gracefully fallback outside Tauri and forward camelCase IPC args", async () => {
+  expect(hasDesktopTrayEventHost(undefined)).toBe(false);
+  expect(hasDesktopTrayEventHost({ __TAURI_INTERNALS__: { invoke: async () => {} } })).toBe(false);
+  expect(hasDesktopTrayEventHost({ __MAOBU_BACKDROP__: "mica", __TAURI_INTERNALS__: { invoke: async () => {} } })).toBe(true);
+  expect(hasDesktopTrayEventHost({ __TAURI_INTERNALS__: { invoke: async () => {}, transformCallback: () => 1 } })).toBe(true);
+
+  expect(await fetchDesktopWindowPrefs({})).toBeNull();
+  expect(await setWindowAlwaysOnTop(true, {})).toBeNull();
+  expect(await setWindowCloseToTray(true, {})).toBeNull();
+  const unlistenNoop = await subscribeDesktopTrayAction(() => {}, {});
+  expect(typeof unlistenNoop).toBe("function");
+  unlistenNoop();
+
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const host = {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        if (command === "get_desktop_window_prefs") {
+          return { alwaysOnTop: true, closeToTray: false, maximized: false, trayAvailable: true };
+        }
+        if (command === "set_window_always_on_top") {
+          return { alwaysOnTop: Boolean(args?.alwaysOnTop), closeToTray: false, maximized: false, trayAvailable: true };
+        }
+        if (command === "set_close_to_tray") {
+          return { alwaysOnTop: true, closeToTray: Boolean(args?.closeToTray), maximized: false, trayAvailable: true };
+        }
+        throw new Error("unknown");
+      },
+    },
+  };
+  expect(await fetchDesktopWindowPrefs(host)).toEqual({
+    alwaysOnTop: true,
+    closeToTray: false,
+    maximized: false,
+    trayAvailable: true,
+  });
+  expect(await setWindowAlwaysOnTop(false, host)).toEqual({
+    alwaysOnTop: false,
+    closeToTray: false,
+    maximized: false,
+    trayAvailable: true,
+  });
+  expect(await setWindowCloseToTray(true, host)).toEqual({
+    alwaysOnTop: true,
+    closeToTray: true,
+    maximized: false,
+    trayAvailable: true,
+  });
+  expect(calls).toEqual([
+    { command: "get_desktop_window_prefs", args: undefined },
+    { command: "set_window_always_on_top", args: { alwaysOnTop: false } },
+    { command: "set_close_to_tray", args: { closeToTray: true } },
+  ]);
+
+  const rejectingHost = {
+    __TAURI_INTERNALS__: {
+      invoke: async () => { throw new Error("IPC unavailable"); },
+    },
+  };
+  expect(await fetchDesktopWindowPrefs(rejectingHost)).toBeNull();
+  expect(await setWindowAlwaysOnTop(true, rejectingHost)).toBeNull();
+  expect(await setWindowCloseToTray(true, rejectingHost)).toBeNull();
+});
+
+test("useDesktopWindowPrefs hydrates prefs and toggles alwaysOnTop / closeToTray in DOM without breaking outside Tauri", async () => {
+  const dom = new Window({ url: "http://127.0.0.1/" });
+  const prev = new Map<string, PropertyDescriptor | undefined>();
+  const setGlobal = (key: string, value: unknown) => {
+    prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  };
+  let alwaysOnTop = false;
+  let closeToTray = false;
+  Object.defineProperty(dom, "__TAURI_INTERNALS__", {
+    configurable: true,
+    value: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        if (command === "get_desktop_window_prefs") {
+          return { alwaysOnTop, closeToTray, maximized: false, trayAvailable: true };
+        }
+        if (command === "set_window_always_on_top") {
+          alwaysOnTop = Boolean(args?.alwaysOnTop);
+          return { alwaysOnTop, closeToTray, maximized: false, trayAvailable: true };
+        }
+        if (command === "set_close_to_tray") {
+          closeToTray = Boolean(args?.closeToTray);
+          return { alwaysOnTop, closeToTray, maximized: false, trayAvailable: true };
+        }
+        throw new Error(`unexpected ${command}`);
+      },
+    },
+  });
+  setGlobal("window", dom);
+  setGlobal("document", dom.document);
+  setGlobal("navigator", dom.navigator);
+  setGlobal("HTMLElement", dom.HTMLElement);
+  setGlobal("Element", dom.Element);
+  setGlobal("Node", dom.Node);
+  setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const { createRoot } = await import("react-dom/client");
+  const container = dom.document.createElement("div");
+  dom.document.body.appendChild(container);
+  const root = createRoot(container as unknown as HTMLElement);
+  let latest: DesktopWindowPrefsController | null = null;
+  function Probe() {
+    latest = useDesktopWindowPrefs(true);
+    return <div>{latest.available ? "ready" : "off"}:{String(latest.alwaysOnTop)}:{String(latest.closeToTray)}</div>;
+  }
+  try {
+    await act(async () => { root.render(<Probe />); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 15)); });
+    expect(latest!.available).toBe(true);
+    expect(latest!.alwaysOnTop).toBe(false);
+    expect(latest!.trayAvailable).toBe(true);
+    await act(async () => { await latest!.toggleAlwaysOnTop(); });
+    expect(latest!.alwaysOnTop).toBe(true);
+    await act(async () => { await latest!.setCloseToTray(true); });
+    expect(latest!.closeToTray).toBe(true);
+  } finally {
+    await act(async () => { root.unmount(); });
+    await dom.close();
+    for (const [key, desc] of prev) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });

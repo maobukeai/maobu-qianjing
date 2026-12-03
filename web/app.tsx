@@ -79,7 +79,20 @@ import { readThemeChoice, THEME_KEY, themeCookie, type ThemeChoice } from "./the
 import { TrashPage } from "./trash.tsx";
 import type { TrashTaskSnapshot } from "./trash-task.ts";
 import { AppIcon, ModalDialog, useConfirmDialog } from "./ui-primitives.tsx";
-import { useWindowBackdrop, useWindowChrome, WindowActionError, WindowControls } from "./window-chrome.tsx";
+import {
+  applyUiZoom,
+  hasDesktopTrayEventHost,
+  persistUiZoom,
+  readUiZoom,
+  stepUiZoom,
+  useDesktopWindowPrefs,
+  useWindowBackdrop,
+  useWindowChrome,
+  WindowActionError,
+  WindowControls,
+  type DesktopTrayAction,
+  type UiZoomLevel,
+} from "./window-chrome.tsx";
 import { StartupScreen } from "./features/startup-screen.tsx";
 import { WorkbenchActivity, type WorkbenchActivityItem } from "./workbench-activity.tsx";
 import { WorkbenchContextMenu, shouldAllowNativeContextMenu, type ContextMenuEntry, type WorkbenchContextMenuState } from "./workbench-context-menu.tsx";
@@ -340,8 +353,10 @@ function App() {
   const groupDisclosureKey = useMemo(() => serializeGroupDisclosure(groupDisclosure), [groupDisclosure]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed), sidebarChoice = useRef<{ workspaceId: string | null } | null>(null), [railForced, setRailForced] = useState(readRailForced), sidebarIsCompact = sidebarCollapsed || railForced;
   const onboardingState = explicitOnboardingState ?? (railForced || profiles.some((p) => p.running || (p.lastOpenAt ?? 0) > 0) ? "collapsed" : "open");
-  const [tableScrolled, setTableScrolled] = useState(false), [theme, setTheme] = useState<ThemeChoice>(readTheme), [systemDark, setSystemDark] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)").matches : false), [manualBusy, setBusy] = useState<Record<string, boolean>>({});
-  const effectiveTheme = theme === "system" ? (systemDark ? "dark" : "light") : theme;
+  const [tableScrolled, setTableScrolled] = useState(false), [theme, setTheme] = useState<ThemeChoice>(readTheme), [uiZoom, setUiZoom] = useState<UiZoomLevel>(readUiZoom), [manualBusy, setBusy] = useState<Record<string, boolean>>({});
+  const chooseUiZoom = useCallback((next: UiZoomLevel) => { setUiZoom(next); persistUiZoom(next); }, []);
+  const stepZoom = useCallback((delta: number) => { setUiZoom((current) => { const next = stepUiZoom(current, delta); persistUiZoom(next); return next; }); }, []);
+  useLayoutEffect(() => { applyUiZoom(uiZoom); }, [uiZoom]);
   const profileMove = useProfileMove({ readRoster: () => readFreshRoster() }), moveUiInFlight = useRef(false), moveDraftRevision = useRef(0);
   const [bulkTask, setBulkTask] = useState<BulkProfileTask | null>(null), bulkTaskRef = useRef<BulkProfileTask | null>(null), bulkBatchBusy = useRef(false);
   const bulkTaskLease = useRef<WorkspaceOperationLease | null>(null), bulkTaskWorkspace = useRef<string | null>(null), [bulkTaskExpanded, setBulkTaskExpanded] = useState(false), [bulkTaskRefreshing, setBulkTaskRefreshing] = useState(false);
@@ -492,6 +507,12 @@ function App() {
   const [renaming, setRenaming] = useState<string | null>(null), [renameVal, setRenameVal] = useState(""), [addingGroup, setAddingGroup] = useState(false), [sidebarGroupName, setSidebarGroupName] = useState("");
   const { profilesById, runningCount, selectedMobileCount, selectedProfilesSupportChromeExtensions } = useProfileMetrics(profiles, selected);
   const [resourceDrawerOpen, setResourceDrawerOpen] = useState(false), [windowSyncOpen, setWindowSyncOpen] = useState(false);
+  const desktopPrefs = useDesktopWindowPrefs(
+    windowChrome.enabled || hasDesktopTrayEventHost(),
+    useCallback((action: DesktopTrayAction) => {
+      if (action === "open-window-sync") setWindowSyncOpen(true);
+    }, []),
+  );
   const [proxyTabRequest, setProxyTabRequest] = useState<{ task: ProxyPageTask; seq: number } | null>(null);
   const resourceMonitor = useResourceMonitor({ enabled: appUnlocked, runningCount, panelOpen: resourceDrawerOpen, eventsStream: appMode?.eventsStream === true });
   const latestMetricsRef = useRef(resourceMonitor.snapshot); latestMetricsRef.current = resourceMonitor.snapshot;
@@ -641,7 +662,7 @@ function App() {
     setExternalUrlQueue((items) => items.slice(1));
   }, [externalOpenBusy]);
 
-  useWindowBackdrop(theme);
+  const backdrop = useWindowBackdrop(theme);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       document.documentElement.dataset.theme = theme === "system" ? "light" : theme;
@@ -649,7 +670,6 @@ function App() {
     }
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
-      setSystemDark(media.matches);
       document.documentElement.dataset.theme = theme === "system" ? (media.matches ? "dark" : "light") : theme;
     };
     apply(); if (theme !== "system") return;
@@ -1420,11 +1440,20 @@ function App() {
     else if (action === "focus-profile-search") focusProfileSearch();
     else if (action === "open-shortcut-help") setShortcutHelpOpen(true);
     else if (action === "create-profile") createModal.openCreate();
+    else if (action === "open-settings") openSettings();
+    else if (action === "open-window-sync") setWindowSyncOpen(true);
+    else if (action === "open-resource-monitor") setResourceDrawerOpen(true);
+    else if (action === "toggle-always-on-top") { void desktopPrefs.toggleAlwaysOnTop(); }
+    else if (action === "zoom-in") stepZoom(1);
+    else if (action === "zoom-out") stepZoom(-1);
+    else if (action === "zoom-reset") chooseUiZoom(100);
     else if (action === "go-profiles") { chooseRosterScope("all"); selectFolder("all"); }
     else if (action === "go-proxies") setView("proxies");
     else if (action === "go-scripts") setView("scripts");
     else if (action === "go-assistant") setView("assistant");
     else if (action === "go-extensions") openExtensions();
+    else if (action === "go-trash") setView("trash");
+    else if (action === "go-settings") openSettings();
   };
   const showMoveTask = () => { setView("profiles"); revealMoveFeedback(); };
   const showTrashTask = () => { setView("trash"); requestAnimationFrame(() => { const target = document.querySelector<HTMLElement>(".trash-task-panel h3") ?? document.getElementById("trash-page-title"); target?.focus({ preventScroll: true }); target?.scrollIntoView({ block: "nearest", behavior: "auto" }); }); };
@@ -1685,8 +1714,28 @@ function App() {
     ...(appMode.appLockAvailable === true && appLock.status?.enabled && !appLock.status.locked
       ? [{ id: "lock-app", label: "Lock now (Ctrl+Shift+L)", keywords: ["锁屏", "密码锁", "隐私", "lock"], run: () => { void appLock.lockNow(); } }]
       : []),
+    ...(windowChrome.enabled || desktopPrefs.available
+      ? [{ id: "toggle-always-on-top", label: "Toggle always on top", keywords: ["置顶", "窗口", "pin", "top", "always on top"], run: () => { void desktopPrefs.toggleAlwaysOnTop(); } }]
+      : []),
+    ...(uiZoom !== 100
+      ? [{ id: "reset-ui-zoom", label: "Reset interface zoom", keywords: ["缩放", "还原", "zoom", "scale", "100%"], run: () => chooseUiZoom(100) }]
+      : []),
     ...SETTINGS_TABS.map((tab) => ({ id: `settings-${tab.key}`, label: tab.key === "account" ? "Settings" : tab.label, keywords: ["设置", "settings"], run: () => openSettingsFromPalette(tab.key) })),
   ];
+
+  const statusBarBadges = (
+    <span className="status-meta-badges">
+      <span className={`status-transport-badge${transport === "sse" ? " is-live" : ""}`} data-transport={transport}>
+        <span className="status-transport-dot" aria-hidden="true" />
+        <span>{t(transport === "sse" ? "SSE Live" : "Polling")}</span>
+      </span>
+      {backdrop !== "none" && (
+        <span className="status-backdrop-badge" data-backdrop-badge={backdrop}>
+          {backdrop === "mica-alt" ? t("Mica Alt") : t("Mica")}
+        </span>
+      )}
+    </span>
+  );
 
   return (
     <>
@@ -1762,6 +1811,18 @@ function App() {
               <ResourceTopCapsule runningCount={runningCount} snapshot={resourceMonitor.snapshot} open={resourceDrawerOpen} onToggle={() => setResourceDrawerOpen((open) => !open)} />
               <button type="button" className="iconbtn tip wsync-topbar-trigger" data-tip={t("Window layout & synchronizer")} aria-label={t("Window layout & synchronizer")} aria-haspopup="dialog" aria-expanded={windowSyncOpen} onClick={() => setWindowSyncOpen((open) => !open)}><Icon name="window" />{syncState.active && <span className="wsync-topbar-dot" aria-hidden="true" />}</button>
               <WorkbenchActivity items={activityItems} />
+              {uiZoom !== 100 && (
+                <button
+                  type="button"
+                  className="topbar-zoom-pill tip"
+                  data-no-drag
+                  data-tip={t("Reset interface zoom")}
+                  aria-label={t("Reset interface zoom ({zoom}%)", { zoom: uiZoom })}
+                  onClick={() => chooseUiZoom(100)}
+                >
+                  {uiZoom}%
+                </button>
+              )}
               <div className="topbar-theme-toggle" role="radiogroup" aria-label={t("Theme")} data-no-drag>
                 <button
                   type="button"
@@ -1769,7 +1830,7 @@ function App() {
                   className="topbar-theme-btn tip"
                   data-tip={t("Light")}
                   aria-label={t("Light")}
-                  aria-checked={effectiveTheme === "light"}
+                  aria-checked={theme === "light"}
                   onClick={() => chooseTheme("light")}
                 >
                   <Icon name="sun" className="sm" />
@@ -1780,12 +1841,39 @@ function App() {
                   className="topbar-theme-btn tip"
                   data-tip={t("Dark")}
                   aria-label={t("Dark")}
-                  aria-checked={effectiveTheme === "dark"}
+                  aria-checked={theme === "dark"}
                   onClick={() => chooseTheme("dark")}
                 >
                   <Icon name="moon" className="sm" />
                 </button>
+                <button
+                  type="button"
+                  role="radio"
+                  className="topbar-theme-btn tip"
+                  data-tip={t("System")}
+                  aria-label={t("System")}
+                  aria-checked={theme === "system"}
+                  onClick={() => chooseTheme("system")}
+                >
+                  <Icon name="laptop" className="sm" />
+                </button>
               </div>
+              {windowChrome.enabled && (
+                <button
+                  type="button"
+                  className={`iconbtn tip topbar-pin-btn${desktopPrefs.alwaysOnTop ? " is-active" : ""}`}
+                  data-no-drag
+                  disabled={desktopPrefs.busy}
+                  aria-pressed={desktopPrefs.alwaysOnTop}
+                  data-tip={t(desktopPrefs.alwaysOnTop ? "Unpin window from top" : "Pin window on top")}
+                  aria-label={t(desktopPrefs.alwaysOnTop ? "Unpin window from top" : "Pin window on top")}
+                  onClick={() => { void desktopPrefs.toggleAlwaysOnTop(); }}
+                >
+                  <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.8l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                  </svg>
+                </button>
+              )}
               <button type="button" className="iconbtn tip shortcut-help-trigger" data-tip={`${t("Keyboard shortcuts")} · ?`} aria-label={t("Keyboard shortcuts")} aria-haspopup="dialog" aria-expanded={shortcutHelpOpen} onClick={() => setShortcutHelpOpen(true)}><Icon name="help" /></button>
               <button type="button" className="iconbtn tip topbar-settings" data-tip={t("Settings")} aria-label={t("Settings")} onClick={openSettings}><Icon name="settings" /></button>
               <WindowControls chrome={windowChrome} />
@@ -1935,7 +2023,7 @@ function App() {
                   )}
 
                   {!rosterUnavailable && (
-                  <ProfileRosterTable loaded={loaded} profilesCount={profiles.length} filteredCount={filtered.length} flatItems={flatItems} selectableProfilesCount={selectableProfiles.length} numbering={numbering} rosterScope={rosterScope} rosterDensity={rosterDensity} missingRosterGroup={missingRosterGroup} hasRosterRefinements={hasRosterRefinements} revealGroupMatches={revealGroupMatches} sort={sort} hiddenCols={hiddenCols} shownColumns={shownColumns} visibleColumnCount={visibleColumnCount} tableMinWidth={tableMinWidth} tableScrolled={tableScrolled} onTableScrolledChange={setTableScrolled} selected={selected} allVisibleSelected={allVisibleSelected} busy={busy} favoriteProfileIds={favoriteProfileIds} reuseLoadingId={createModal.reuseRequest?.status === "loading" ? createModal.reuseRequest.id : null} twoFaFlashId={twoFaFlash?.id ?? null} viewPreferencesReady={viewPreferencesReady} viewPreferenceBusy={viewPreferenceBusy} language={language} rangeKeyboardActivation={rangeKeyboardActivation} profilePageCount={profilePageCount} visibleProfilePage={visibleProfilePage} pageSize={pageSize} onPageChange={setProfilePage} onPageSizeChange={applyPageSize} runningCount={runningCount} diag={diag} diagWhen={diagWhen} showDiag={showDiag} onToggleDiag={() => setShowDiag((s) => !s)} hasDetails={!!detailsProfile} topRail={runtimeDownloads.length > 0 ? <RuntimeDownloadProgressView downloads={runtimeDownloads} stale={runtimeDownloadsStale} pendingAction={runtimeDownloadAction} onPause={() => { void runRuntimeDownloadAction("pause"); }} onResume={() => { void runRuntimeDownloadAction("resume"); }} onCancel={() => { void runRuntimeDownloadAction("cancel"); }} /> : undefined} footerNote={<span className="statusbar-note"><Icon name="laptop" className="sm" />{t("Data stays on this device")}</span>} detailsPanel={<ProfileDetailsPanel profile={detailsProfile} headingRef={detailsHeading} onClose={closeDetails} onEdit={(id) => editModal.openEdit(id, undefined, detailsTrigger.current ?? undefined)} onInspect={openInspection} onSaveNotes={handleDetailsSaveNotes} onOpenLogs={stableRowHandlers.openLogs} onRetryLaunch={(id) => act(id, openProfile)} onEditProxy={(id) => editModal.openEdit(id, "proxy", detailsTrigger.current ?? undefined)} />} groupDisclosureKey={groupDisclosureKey} motionAllowed={motion.effective === "full"} renderResourceChips={renderResourceChips} onInlineNameSaved={handleInlineNameSaved} onQuickNotesSaved={handleQuickNotesSaved} onInlineEditorError={setActionErr} folderLabel={folderLabel} openLabel={openLabel} onToggleSort={toggleSort} onToggleAll={() => { rangeSelectionAnchor.current = null; toggleAll(); }} onToggleProfileGroup={toggleProfileGroup} onToggleGroupSelection={(matches) => { rangeSelectionAnchor.current = null; setSelected((current) => toggleProfileSelection(current, matches)); }} onCreateInGroup={openCreateInGroup} onManageGroup={(name) => { selectFolder(name); setGroupManagerOpen(true); }} onNewSubfolder={(name) => { openGroupCreate(name || null); setGroupManagerOpen(true); }} onOpenCreate={createModal.openCreate} onOpenBulk={importModal.openBulk} onSelectAllGroups={() => setGroup("all")} onChooseRosterScope={chooseRosterScope} onClearRosterRefinements={clearRosterRefinements} rowHandlers={stableRowHandlers} t={t} />
+                  <ProfileRosterTable loaded={loaded} profilesCount={profiles.length} filteredCount={filtered.length} flatItems={flatItems} selectableProfilesCount={selectableProfiles.length} numbering={numbering} rosterScope={rosterScope} rosterDensity={rosterDensity} missingRosterGroup={missingRosterGroup} hasRosterRefinements={hasRosterRefinements} revealGroupMatches={revealGroupMatches} sort={sort} hiddenCols={hiddenCols} shownColumns={shownColumns} visibleColumnCount={visibleColumnCount} tableMinWidth={tableMinWidth} tableScrolled={tableScrolled} onTableScrolledChange={setTableScrolled} selected={selected} allVisibleSelected={allVisibleSelected} busy={busy} favoriteProfileIds={favoriteProfileIds} reuseLoadingId={createModal.reuseRequest?.status === "loading" ? createModal.reuseRequest.id : null} twoFaFlashId={twoFaFlash?.id ?? null} viewPreferencesReady={viewPreferencesReady} viewPreferenceBusy={viewPreferenceBusy} language={language} rangeKeyboardActivation={rangeKeyboardActivation} profilePageCount={profilePageCount} visibleProfilePage={visibleProfilePage} pageSize={pageSize} onPageChange={setProfilePage} onPageSizeChange={applyPageSize} runningCount={runningCount} diag={diag} diagWhen={diagWhen} showDiag={showDiag} onToggleDiag={() => setShowDiag((s) => !s)} hasDetails={!!detailsProfile} topRail={runtimeDownloads.length > 0 ? <RuntimeDownloadProgressView downloads={runtimeDownloads} stale={runtimeDownloadsStale} pendingAction={runtimeDownloadAction} onPause={() => { void runRuntimeDownloadAction("pause"); }} onResume={() => { void runRuntimeDownloadAction("resume"); }} onCancel={() => { void runRuntimeDownloadAction("cancel"); }} /> : undefined} footerNote={<span className="statusbar-note"><Icon name="laptop" className="sm" /><span>{t("Data stays on this device")}</span>{statusBarBadges}</span>} detailsPanel={<ProfileDetailsPanel profile={detailsProfile} headingRef={detailsHeading} onClose={closeDetails} onEdit={(id) => editModal.openEdit(id, undefined, detailsTrigger.current ?? undefined)} onInspect={openInspection} onSaveNotes={handleDetailsSaveNotes} onOpenLogs={stableRowHandlers.openLogs} onRetryLaunch={(id) => act(id, openProfile)} onEditProxy={(id) => editModal.openEdit(id, "proxy", detailsTrigger.current ?? undefined)} />} groupDisclosureKey={groupDisclosureKey} motionAllowed={motion.effective === "full"} renderResourceChips={renderResourceChips} onInlineNameSaved={handleInlineNameSaved} onQuickNotesSaved={handleQuickNotesSaved} onInlineEditorError={setActionErr} folderLabel={folderLabel} openLabel={openLabel} onToggleSort={toggleSort} onToggleAll={() => { rangeSelectionAnchor.current = null; toggleAll(); }} onToggleProfileGroup={toggleProfileGroup} onToggleGroupSelection={(matches) => { rangeSelectionAnchor.current = null; setSelected((current) => toggleProfileSelection(current, matches)); }} onCreateInGroup={openCreateInGroup} onManageGroup={(name) => { selectFolder(name); setGroupManagerOpen(true); }} onNewSubfolder={(name) => { openGroupCreate(name || null); setGroupManagerOpen(true); }} onOpenCreate={createModal.openCreate} onOpenBulk={importModal.openBulk} onSelectAllGroups={() => setGroup("all")} onChooseRosterScope={chooseRosterScope} onClearRosterRefinements={clearRosterRefinements} rowHandlers={stableRowHandlers} t={t} />
 
                   )}
 
@@ -2000,12 +2088,15 @@ function App() {
 
               {scriptsVisit.current.visited && <ScriptsPage key={currentWorkspaceId} active={view === "scripts"} onViewRun={() => setScriptRunOpen(true)} />}
               {settingsVisited.current && (
-                <SettingsPanel visible={view === "settings"} workspaceId={catalog?.currentId} tabs={SETTINGS_TABS} activeTab={settingsTab} onTabChange={setSettingsTab} settingsPanelRef={settingsPanelRef} signedUpdateStartup={signedUpdateStartup} onProfilesImported={refreshImportedProfiles} onLocateSnapshotProfile={locateProfile} onOpenAssistant={() => setView("assistant")} onCreateWithLocalProxy={createModal.beginCreate} runtimeDownloads={runtimeDownloads} runtimeDownloadsStale={runtimeDownloadsStale} onAssignLocalProxy={startLocalProxyAssignment} onResumeLocalProxyAssignment={activeLocalProxyIntent ? () => setView("proxies") : undefined} localProxyAssignmentBlocked={workspaceOperationState.blocked} fingerprintRefreshVersion={fingerprintRefreshVersion} onInspectProfile={openInspection} onEditProfile={(id) => { if (!editModal.isEditSessionOpen()) editModal.openEdit(id); }} onExplainFingerprint={explainFingerprint} currentWorkspaceName={currentName} profileCount={profiles.length} language={language} onLanguageChange={setLanguage} onLanguageError={setActionErr} themes={THEMES} theme={theme} onThemeChange={chooseTheme} rosterDensity={rosterDensity} onRosterDensityChange={chooseRosterDensity} viewPreferencesReady={viewPreferencesReady} viewPreferencesLoading={viewPreferencesLoading} viewPreferenceBusy={viewPreferenceBusy} viewPreferenceReadError={viewPreferenceReadError} onRetryViewPreferences={() => setPreferenceLoadAttempt((value) => value + 1)} motionPreference={motion.preference} onMotionPreferenceChange={motion.setPreference} onOpenLogs={logs.open} logDir={logDir} modeErr={modeErr} onDone={() => setView("profiles")} appLockAvailable={appMode.appLockAvailable === true} appLockStatus={appLock.status} beginAppLockSettingsChange={appLock.beginSettingsStatusChange} onReopenOnboarding={reopenOnboarding} onDiagnosticsRun={() => setDiagnosticsRun(true)} profiles={profiles} defaultBrowserConfig={defaultBrowserConfig} onDefaultBrowserConfigChange={updateDefaultBrowserConfig} onTestExternalUrl={dispatchIncomingExternalUrl} />
+                <SettingsPanel visible={view === "settings"} workspaceId={catalog?.currentId} tabs={SETTINGS_TABS} activeTab={settingsTab} onTabChange={setSettingsTab} settingsPanelRef={settingsPanelRef} signedUpdateStartup={signedUpdateStartup} onProfilesImported={refreshImportedProfiles} onLocateSnapshotProfile={locateProfile} onOpenAssistant={() => setView("assistant")} onCreateWithLocalProxy={createModal.beginCreate} runtimeDownloads={runtimeDownloads} runtimeDownloadsStale={runtimeDownloadsStale} onAssignLocalProxy={startLocalProxyAssignment} onResumeLocalProxyAssignment={activeLocalProxyIntent ? () => setView("proxies") : undefined} localProxyAssignmentBlocked={workspaceOperationState.blocked} fingerprintRefreshVersion={fingerprintRefreshVersion} onInspectProfile={openInspection} onEditProfile={(id) => { if (!editModal.isEditSessionOpen()) editModal.openEdit(id); }} onExplainFingerprint={explainFingerprint} currentWorkspaceName={currentName} profileCount={profiles.length} language={language} onLanguageChange={setLanguage} onLanguageError={setActionErr} themes={THEMES} theme={theme} onThemeChange={chooseTheme} rosterDensity={rosterDensity} onRosterDensityChange={chooseRosterDensity} viewPreferencesReady={viewPreferencesReady} viewPreferencesLoading={viewPreferencesLoading} viewPreferenceBusy={viewPreferenceBusy} viewPreferenceReadError={viewPreferenceReadError} onRetryViewPreferences={() => setPreferenceLoadAttempt((value) => value + 1)} motionPreference={motion.preference} onMotionPreferenceChange={motion.setPreference} onOpenLogs={logs.open} logDir={logDir} modeErr={modeErr} onDone={() => setView("profiles")} appLockAvailable={appMode.appLockAvailable === true} appLockStatus={appLock.status} beginAppLockSettingsChange={appLock.beginSettingsStatusChange} onReopenOnboarding={reopenOnboarding} onDiagnosticsRun={() => setDiagnosticsRun(true)} profiles={profiles} defaultBrowserConfig={defaultBrowserConfig} onDefaultBrowserConfigChange={updateDefaultBrowserConfig} onTestExternalUrl={dispatchIncomingExternalUrl} uiZoom={uiZoom} onUiZoomChange={chooseUiZoom} desktopWindowPrefs={desktopPrefs.available ? { available: desktopPrefs.available, busy: desktopPrefs.busy, alwaysOnTop: desktopPrefs.alwaysOnTop, closeToTray: desktopPrefs.closeToTray, trayAvailable: desktopPrefs.trayAvailable, onAlwaysOnTopChange: desktopPrefs.setAlwaysOnTop, onCloseToTrayChange: desktopPrefs.setCloseToTray } : undefined} />
               )}
             </ErrorBoundary>
           </div>
           {!(view === "profiles" && !rosterUnavailable) && (
-            <footer className="workspace-footer"><span><Icon name="laptop" className="sm" />{t("Data stays on this device")}</span></footer>
+            <footer className="workspace-footer">
+              <span><Icon name="laptop" className="sm" />{t("Data stays on this device")}</span>
+              {statusBarBadges}
+            </footer>
           )}
         </div>
 

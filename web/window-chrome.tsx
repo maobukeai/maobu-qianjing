@@ -8,6 +8,29 @@ const NO_DRAG_SELECTOR = 'button, a, input, select, textarea, summary, [role="bu
 
 export type WindowBackdropKind = "mica-alt" | "mica" | "none";
 export type WindowThemeChoice = "light" | "dark" | "system";
+export const UI_ZOOM_LEVELS = [85, 90, 100, 110, 125] as const;
+export type UiZoomLevel = (typeof UI_ZOOM_LEVELS)[number];
+export const UI_ZOOM_STORAGE_KEY = "maobu.uiZoom";
+export type DesktopWindowPrefs = {
+  alwaysOnTop: boolean;
+  closeToTray: boolean;
+  maximized: boolean;
+  trayAvailable: boolean;
+};
+export const DEFAULT_DESKTOP_WINDOW_PREFS: DesktopWindowPrefs = {
+  alwaysOnTop: false,
+  closeToTray: false,
+  maximized: false,
+  trayAvailable: false,
+};
+export type DesktopTrayAction = "open-window-sync";
+export type DesktopWindowPrefsController = DesktopWindowPrefs & {
+  available: boolean;
+  busy: boolean;
+  setAlwaysOnTop: (alwaysOnTop: boolean) => Promise<boolean>;
+  toggleAlwaysOnTop: () => Promise<boolean>;
+  setCloseToTray: (closeToTray: boolean) => Promise<boolean>;
+};
 export type WindowChromeStatus = { maximized: boolean; focused: boolean; busy: boolean; error: string | null };
 export type WindowChrome = WindowChromeStatus & {
   enabled: boolean;
@@ -40,6 +63,237 @@ export function hasWindowBackdropHost(candidate?: unknown): boolean {
   if (!host || typeof host !== "object") return false;
   const value = (host as { __MAOBU_BACKDROP__?: unknown }).__MAOBU_BACKDROP__;
   return value === "mica-alt" || value === "mica" || value === "none";
+}
+
+/** True when a real Tauri event/IPC host is available (skips bare `{ invoke }` DOM test stubs). */
+export function hasDesktopTrayEventHost(candidate?: unknown): boolean {
+  const host = candidate !== undefined ? candidate : (typeof window !== "undefined" ? window : undefined);
+  if (!host || typeof host !== "object") return false;
+  const internals = (host as { __TAURI_INTERNALS__?: { invoke?: unknown; transformCallback?: unknown } }).__TAURI_INTERNALS__;
+  if (!internals || typeof internals.invoke !== "function") return false;
+  return hasWindowBackdropHost(host) || typeof internals.transformCallback === "function";
+}
+
+export function normalizeUiZoom(value: unknown): UiZoomLevel {
+  const numeric = typeof value === "number" ? value : typeof value === "string" ? Number.parseInt(value.trim(), 10) : Number.NaN;
+  return (UI_ZOOM_LEVELS as readonly number[]).includes(numeric) ? (numeric as UiZoomLevel) : 100;
+}
+
+export function readUiZoom(): UiZoomLevel {
+  try {
+    if (typeof localStorage === "undefined") return 100;
+    return normalizeUiZoom(localStorage.getItem(UI_ZOOM_STORAGE_KEY));
+  } catch {
+    return 100;
+  }
+}
+
+export function persistUiZoom(zoom: UiZoomLevel): void {
+  const normalized = normalizeUiZoom(zoom);
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(UI_ZOOM_STORAGE_KEY, String(normalized));
+  } catch {
+    // Ignore storage quota or private-browsing failures.
+  }
+}
+
+export function applyUiZoom(zoom: UiZoomLevel): void {
+  if (typeof document === "undefined") return;
+  const normalized = normalizeUiZoom(zoom);
+  const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string };
+  style.zoom = normalized === 100 ? "" : `${normalized}%`;
+}
+
+export function stepUiZoom(current: UiZoomLevel, delta: number): UiZoomLevel {
+  const normalized = normalizeUiZoom(current);
+  const currentIndex = UI_ZOOM_LEVELS.indexOf(normalized);
+  const baseIndex = currentIndex >= 0 ? currentIndex : UI_ZOOM_LEVELS.indexOf(100);
+  const step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+  const nextIndex = Math.max(0, Math.min(UI_ZOOM_LEVELS.length - 1, baseIndex + step));
+  return UI_ZOOM_LEVELS[nextIndex]!;
+}
+
+export function normalizeDesktopWindowPrefs(
+  raw: unknown,
+  fallback: DesktopWindowPrefs = DEFAULT_DESKTOP_WINDOW_PREFS,
+): DesktopWindowPrefs {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...fallback };
+  const record = raw as Record<string, unknown>;
+  return {
+    alwaysOnTop: typeof record.alwaysOnTop === "boolean" ? record.alwaysOnTop : fallback.alwaysOnTop,
+    closeToTray: typeof record.closeToTray === "boolean" ? record.closeToTray : fallback.closeToTray,
+    maximized: typeof record.maximized === "boolean" ? record.maximized : fallback.maximized,
+    trayAvailable: typeof record.trayAvailable === "boolean" ? record.trayAvailable : fallback.trayAvailable,
+  };
+}
+
+function getDesktopInvoke(candidate?: unknown): ((command: string, args?: Record<string, unknown>) => Promise<unknown>) | null {
+  const host = candidate !== undefined ? candidate : (typeof window !== "undefined" ? window : undefined);
+  if (!host || typeof host !== "object") return null;
+  const invoke = (host as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke;
+  return typeof invoke === "function"
+    ? (invoke as (command: string, args?: Record<string, unknown>) => Promise<unknown>)
+    : null;
+}
+
+export async function fetchDesktopWindowPrefs(candidate?: unknown): Promise<DesktopWindowPrefs | null> {
+  const invoke = getDesktopInvoke(candidate);
+  if (!invoke) return null;
+  try {
+    const raw = await invoke("get_desktop_window_prefs");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    return normalizeDesktopWindowPrefs(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function setWindowAlwaysOnTop(
+  alwaysOnTop: boolean,
+  candidate?: unknown,
+): Promise<DesktopWindowPrefs | null> {
+  const invoke = getDesktopInvoke(candidate);
+  if (!invoke) return null;
+  try {
+    const raw = await invoke("set_window_always_on_top", { alwaysOnTop });
+    return normalizeDesktopWindowPrefs(raw, { ...DEFAULT_DESKTOP_WINDOW_PREFS, alwaysOnTop });
+  } catch {
+    return null;
+  }
+}
+
+export async function setWindowCloseToTray(
+  closeToTray: boolean,
+  candidate?: unknown,
+): Promise<DesktopWindowPrefs | null> {
+  const invoke = getDesktopInvoke(candidate);
+  if (!invoke) return null;
+  try {
+    const raw = await invoke("set_close_to_tray", { closeToTray });
+    return normalizeDesktopWindowPrefs(raw, { ...DEFAULT_DESKTOP_WINDOW_PREFS, closeToTray });
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeDesktopTrayAction(
+  listener: (action: DesktopTrayAction) => void,
+  candidate?: unknown,
+): Promise<() => void> {
+  if (!hasDesktopTrayEventHost(candidate)) return () => {};
+  try {
+    const unlisten = await getCurrentWindow().listen("maobu://tray-action", (event) => {
+      if (event.payload === "open-window-sync") {
+        listener("open-window-sync");
+      }
+    });
+    return () => {
+      try {
+        void Promise.resolve(unlisten()).catch(() => {});
+      } catch {
+        // Ignore cleanup failures after window teardown.
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Manage desktop window preferences (`alwaysOnTop`, `closeToTray`) and native tray actions.
+ * Gracefully degrades to a silent no-op outside Tauri or when commands are unsupported.
+ */
+export function useDesktopWindowPrefs(
+  enabled: boolean,
+  onTrayAction?: (action: DesktopTrayAction) => void,
+): DesktopWindowPrefsController {
+  const [prefs, setPrefs] = useState<DesktopWindowPrefs>(DEFAULT_DESKTOP_WINDOW_PREFS);
+  const [available, setAvailable] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(false);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const trayHandlerRef = useRef(onTrayAction);
+  trayHandlerRef.current = onTrayAction;
+
+  useEffect(() => {
+    mounted.current = true;
+    if (!enabled) {
+      setAvailable(false);
+      return () => {
+        mounted.current = false;
+      };
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void fetchDesktopWindowPrefs().then((loaded) => {
+      if (cancelled || !mounted.current) return;
+      if (loaded) {
+        setPrefs(loaded);
+        setAvailable(true);
+      } else {
+        setAvailable(false);
+      }
+    });
+    void subscribeDesktopTrayAction((action) => {
+      if (!cancelled && mounted.current) {
+        trayHandlerRef.current?.(action);
+      }
+    }).then((cleanup) => {
+      if (cancelled) cleanup();
+      else unlisten = cleanup;
+    });
+    return () => {
+      cancelled = true;
+      mounted.current = false;
+      unlisten?.();
+    };
+  }, [enabled]);
+
+  const setAlwaysOnTop = useCallback(async (alwaysOnTop: boolean): Promise<boolean> => {
+    if (!enabled || !mounted.current) return false;
+    setBusy(true);
+    try {
+      const updated = await setWindowAlwaysOnTop(alwaysOnTop);
+      if (!mounted.current) return false;
+      if (!updated) return false;
+      setPrefs((prev) => ({ ...prev, ...updated }));
+      setAvailable(true);
+      return true;
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }, [enabled]);
+
+  const toggleAlwaysOnTop = useCallback(
+    () => setAlwaysOnTop(!prefsRef.current.alwaysOnTop),
+    [setAlwaysOnTop],
+  );
+
+  const setCloseToTray = useCallback(async (closeToTray: boolean): Promise<boolean> => {
+    if (!enabled || !mounted.current) return false;
+    setBusy(true);
+    try {
+      const updated = await setWindowCloseToTray(closeToTray);
+      if (!mounted.current) return false;
+      if (!updated) return false;
+      setPrefs((prev) => ({ ...prev, ...updated }));
+      setAvailable(true);
+      return true;
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }, [enabled]);
+
+  return {
+    available,
+    busy,
+    ...prefs,
+    setAlwaysOnTop,
+    toggleAlwaysOnTop,
+    setCloseToTray,
+  };
 }
 
 function isValidWindowTheme(theme: unknown): theme is WindowThemeChoice {

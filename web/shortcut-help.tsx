@@ -100,7 +100,7 @@ export function ShortcutHelp({ open, desktop, mac = typeof navigator !== "undefi
             {desktop && <h3 id={`${id}-${group}`}>{t(group === "everyday" ? "Everyday actions" : "Move between pages")}</h3>}
             <ul className="shortcut-help-rows" role="list">{rows.map(shortcut => {
               const keys = <>
-                <span className="shortcut-help-keys" aria-hidden="true">{shortcut.keys.map(key => <kbd key={key}>{key}</kbd>)}</span>
+                <span className="shortcut-help-keys" aria-hidden="true">{shortcut.keys.map((key, keyIndex) => <kbd key={`${key}-${keyIndex}`}>{key}</kbd>)}</span>
                 <span className="sr-only">{shortcut.keys.join(" + ")}</span>
               </>;
               return <li key={shortcut.action}>

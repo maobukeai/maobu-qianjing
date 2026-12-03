@@ -23,6 +23,7 @@ import {
 import type { useSignedUpdateStartup } from "../signed-updates.tsx";
 import type { ThemeChoice } from "../theme";
 import { AppIcon, type IconName } from "../ui-primitives";
+import { UI_ZOOM_LEVELS, type UiZoomLevel } from "../window-chrome.tsx";
 
 export interface SettingsTabItem {
   key: FeatureSettingsTab | "account" | "advanced";
@@ -123,6 +124,17 @@ export interface SettingsPanelProps {
   defaultBrowserConfig?: DefaultBrowserRoutingConfig;
   onDefaultBrowserConfigChange?: (next: DefaultBrowserRoutingConfig) => void;
   onTestExternalUrl?: (url: string) => void;
+  uiZoom?: UiZoomLevel;
+  onUiZoomChange?: (zoom: UiZoomLevel) => void;
+  desktopWindowPrefs?: {
+    available: boolean;
+    busy: boolean;
+    alwaysOnTop: boolean;
+    closeToTray: boolean;
+    trayAvailable: boolean;
+    onAlwaysOnTopChange: (alwaysOnTop: boolean) => void | Promise<unknown>;
+    onCloseToTrayChange: (closeToTray: boolean) => void | Promise<unknown>;
+  };
 }
 
 export function SettingsPanel({
@@ -176,9 +188,13 @@ export function SettingsPanel({
   defaultBrowserConfig,
   onDefaultBrowserConfigChange,
   onTestExternalUrl,
+  uiZoom = 100,
+  onUiZoomChange,
+  desktopWindowPrefs,
 }: SettingsPanelProps) {
   const { t } = useTranslation();
   const themeLabel = useId();
+  const zoomLabel = useId();
   const [onboardingReopenBusy, setOnboardingReopenBusy] = useState(false);
   const [onboardingReopenNotice, setOnboardingReopenNotice] = useState<string | null>(null);
   const appLockVisible = visible && activeTab === "account" && appLockAvailable;
@@ -434,6 +450,106 @@ export function SettingsPanel({
                 </div>
               </div>
             </section>
+            {(onUiZoomChange || desktopWindowPrefs?.available) && (
+              <section className="settings-card" data-desktop-window-settings="true">
+                <header>
+                  <AppIcon name="window" className="sm" />
+                  <h2>{t("Desktop window & scale")}</h2>
+                </header>
+                <div className="card-body">
+                  <div className="settings-appearance">
+                    {onUiZoomChange && (
+                      <div className="settings-appearance-row settings-zoom-row">
+                        <div className="desktop-motion-copy">
+                          <span id={zoomLabel}>{t("Interface zoom")}</span>
+                          <p>{t("Current scale: {zoom}%", { zoom: uiZoom })}</p>
+                        </div>
+                        <div className="settings-zoom-control">
+                          <div className="settings-zoom-options" role="radiogroup" aria-labelledby={zoomLabel}>
+                            {UI_ZOOM_LEVELS.map((level) => (
+                              <button
+                                key={level}
+                                type="button"
+                                role="radio"
+                                className={`settings-zoom-option${uiZoom === level ? " is-selected" : ""}`}
+                                aria-checked={uiZoom === level}
+                                onClick={() => onUiZoomChange(level)}
+                              >
+                                {level}%
+                              </button>
+                            ))}
+                          </div>
+                          <select
+                            className="select settings-compact-choice"
+                            aria-labelledby={zoomLabel}
+                            value={String(uiZoom)}
+                            onChange={(event) => {
+                              const next = UI_ZOOM_LEVELS.find((level) => String(level) === event.target.value);
+                              if (next) onUiZoomChange(next);
+                            }}
+                          >
+                            {UI_ZOOM_LEVELS.map((level) => (
+                              <option key={level} value={String(level)}>
+                                {level}%
+                              </option>
+                            ))}
+                          </select>
+                          {uiZoom !== 100 && (
+                            <button
+                              type="button"
+                              className="btn xs ghost settings-zoom-reset"
+                              onClick={() => onUiZoomChange(100)}
+                            >
+                              {t("Reset")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    {desktopWindowPrefs?.available && (
+                      <>
+                        <label className="settings-appearance-row settings-toggle-row">
+                          <div className="desktop-motion-copy">
+                            <span>{t("Keep window always on top")}</span>
+                            <p>{t("Pin the desktop workbench above other windows.")}</p>
+                          </div>
+                          <span className="settings-toggle-control">
+                            <input
+                              type="checkbox"
+                              checked={desktopWindowPrefs.alwaysOnTop}
+                              disabled={desktopWindowPrefs.busy}
+                              onChange={(event) => {
+                                void desktopWindowPrefs.onAlwaysOnTopChange(event.target.checked);
+                              }}
+                            />
+                          </span>
+                        </label>
+                        <label className="settings-appearance-row settings-toggle-row">
+                          <div className="desktop-motion-copy">
+                            <span>{t("Minimize to system tray when closing window")}</span>
+                            <p>
+                              {desktopWindowPrefs.trayAvailable
+                                ? t("Hide to the system tray instead of exiting when clicking Close.")
+                                : t("System tray is unavailable in this session.")}
+                            </p>
+                          </div>
+                          <span className="settings-toggle-control">
+                            <input
+                              type="checkbox"
+                              checked={desktopWindowPrefs.closeToTray}
+                              disabled={!desktopWindowPrefs.trayAvailable || desktopWindowPrefs.busy}
+                              onChange={(event) => {
+                                void desktopWindowPrefs.onCloseToTrayChange(event.target.checked);
+                              }}
+                            />
+                          </span>
+                        </label>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
             {defaultBrowserConfig && onDefaultBrowserConfigChange && (
               <DefaultBrowserSettings
                 profiles={profiles ?? []}
