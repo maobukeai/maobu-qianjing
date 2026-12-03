@@ -35,7 +35,7 @@ async function waitFor(
   expect(predicate(), label).toBe(true);
 }
 
-test("RpaTemplatesPanel renders all 4 built-in templates, schema-driven form with dryRun default, and copies/runs cleanly", async () => {
+test("RpaTemplatesPanel renders all 7 built-in templates, schema-driven form with dryRun default, and copies/runs cleanly", async () => {
   const templates = listRpaTemplates();
   const createdScripts: unknown[] = [];
   const startedRuns: unknown[] = [];
@@ -88,7 +88,7 @@ test("RpaTemplatesPanel renders all 4 built-in templates, schema-driven form wit
       </I18nProvider>,
     );
 
-    await waitFor(dom, () => dom.container.querySelectorAll(".rpa-template-card").length === 4, "4 templates rendered");
+    await waitFor(dom, () => dom.container.querySelectorAll(".rpa-template-card").length === 7, "7 templates rendered");
 
     // Select form-fill-skeleton and confirm dryRun checkbox defaults to checked.
     const formCard = dom.container.querySelector<HTMLButtonElement>('[data-template-id="form-fill-skeleton"]')!;
@@ -110,6 +110,99 @@ test("RpaTemplatesPanel renders all 4 built-in templates, schema-driven form wit
     await act(async () => { runBtn.click(); });
     await waitFor(dom, () => observedRun !== null, "template run started");
     expect(startedRuns[0]).toMatchObject({ scriptId: "template:form-fill-skeleton", profileIds: ["prof_1"], useCredentials: true, queueIfBusy: true });
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test("RpaTemplatesPanel supports category pills, visual step pipeline, profile search, quick-select buttons, and batch ETA", async () => {
+  const templates = listRpaTemplates();
+  const fakeFetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? "GET";
+    if (path === "/ui/api/shell-language") return Response.json({ ok: true, language: "en-US" });
+    if (path === "/ui/api/profiles") {
+      return Response.json({
+        ok: true,
+        profiles: [
+          { id: "p_stopped_1", name: "EU Shop 1", engine: "chromium", group: "Europe", platform: "amazon.de", tags: ["vip"], proxy: null, timezone: "UTC", cookieCount: 42, seeded: true, screen: "1920x1080", has2fa: false, running: false },
+          { id: "p_running_2", name: "US Ads 2", engine: "chromium", group: "North America", platform: "ads.example", tags: ["active"], proxy: null, timezone: "UTC", cookieCount: 18, seeded: true, screen: "1920x1080", has2fa: false, running: true },
+          { id: "p_stopped_3", name: "JP Fresh 3", engine: "firefox", group: "Asia", platform: "", tags: ["fresh"], proxy: null, timezone: "UTC", cookieCount: 0, seeded: true, screen: "1920x1080", has2fa: false, running: false },
+        ],
+        groups: ["Europe", "North America", "Asia"],
+      });
+    }
+    if (path === "/ui/api/scripts/templates" && method === "GET") {
+      return Response.json({ ok: true, templates });
+    }
+    return Response.json({ ok: false, error: `unhandled ${method} ${path}` }, { status: 404 });
+  }, { preconnect: globalThis.fetch.preconnect });
+
+  const dom = await createWebDomHarness({ fetch: fakeFetch });
+  installDesktopCapability(dom);
+
+  try {
+    await dom.render(
+      <I18nProvider>
+        <RpaTemplatesPanel onScriptCopied={() => {}} onRunStarted={() => {}} />
+      </I18nProvider>,
+    );
+
+    await waitFor(dom, () => dom.container.querySelectorAll(".rpa-template-card").length === 7, "all 7 templates loaded");
+
+    // Category filter pills show accurate counts and filter template cards.
+    const warmupPill = dom.container.querySelector<HTMLButtonElement>('.rpa-category-pill[data-category="warmup"]')!;
+    const inspectionPill = dom.container.querySelector<HTMLButtonElement>('.rpa-category-pill[data-category="inspection"]')!;
+    const healthPill = dom.container.querySelector<HTMLButtonElement>('.rpa-category-pill[data-category="health"]')!;
+    expect(warmupPill.textContent).toContain("2");
+    expect(inspectionPill.textContent).toContain("2");
+    expect(healthPill.textContent).toContain("2");
+
+    await act(async () => { inspectionPill.click(); });
+    expect(dom.container.querySelectorAll(".rpa-template-card").length).toBe(2);
+
+    // Select fingerprint-self-audit and verify visual step pipeline & per-profile ETA badge.
+    const auditCard = dom.container.querySelector<HTMLButtonElement>('[data-template-id="fingerprint-self-audit"]')!;
+    await act(async () => { auditCard.click(); });
+    expect(dom.container.querySelectorAll(".rpa-pipeline-node").length).toBe(4);
+    expect(dom.container.querySelector('[data-testid="rpa-profile-eta"]')?.textContent).toContain("5s");
+
+    // Quick-select stopped profiles (2 of 3) -> updates selection & batch ETA.
+    const stoppedBtn = [...dom.container.querySelectorAll<HTMLButtonElement>(".rpa-quick-pill")].find((b) => b.textContent?.trim() === "Select stopped")!;
+    await act(async () => { stoppedBtn.click(); });
+    expect(dom.container.querySelectorAll(".rpa-profile-chip.selected").length).toBe(2);
+    expect(dom.container.querySelector('[data-testid="rpa-batch-eta"]')?.textContent).toContain("~5s");
+
+    // Change concurrency to 1 -> 2 profiles * 5s = ~10s batch ETA.
+    const concurrencyInput = [...dom.container.querySelectorAll<HTMLInputElement>('.rpa-recorder-controls input[type="number"]')][0]!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(concurrencyInput, "1");
+      concurrencyInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      concurrencyInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    expect(dom.container.querySelector('[data-testid="rpa-batch-eta"]')?.textContent).toContain("~10s");
+
+    // Quick-select profiles with cookies (EU Shop 1 & US Ads 2).
+    const cookiesBtn = [...dom.container.querySelectorAll<HTMLButtonElement>(".rpa-quick-pill")].find((b) => b.textContent?.trim() === "Select with cookies")!;
+    await act(async () => { cookiesBtn.click(); });
+    const selectedIds = [...dom.container.querySelectorAll<HTMLButtonElement>(".rpa-profile-chip.selected")].map((el) => el.dataset.profileId);
+    expect(selectedIds).toEqual(["p_stopped_1", "p_running_2"]);
+
+    // Search target profiles by tag/group.
+    const searchInput = dom.container.querySelector<HTMLInputElement>(".rpa-profile-search")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "Europe");
+      searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      searchInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    expect(dom.container.querySelectorAll(".rpa-profile-chip").length).toBe(1);
+    expect(dom.container.querySelector(".rpa-profile-chip")?.textContent).toContain("EU Shop 1");
+
+    // Clear selection removes batch ETA.
+    const clearBtn = [...dom.container.querySelectorAll<HTMLButtonElement>(".rpa-quick-pill")].find((b) => b.textContent?.trim() === "Clear")!;
+    await act(async () => { clearBtn.click(); });
+    expect(dom.container.querySelectorAll(".rpa-profile-chip.selected").length).toBe(0);
+    expect(dom.container.querySelector('[data-testid="rpa-batch-eta"]')).toBeNull();
   } finally {
     await dom.cleanup();
   }
