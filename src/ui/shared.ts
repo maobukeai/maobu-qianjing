@@ -40,6 +40,7 @@ import type { AppSettingsStore } from "../app-settings.ts";
 import type { MetricsService } from "../metrics/metrics-service.ts";
 import type { ResourcePolicyStore } from "../metrics/resource-policy-store.ts";
 import { buildFingerprintImportComparison, type FingerprintImportComparison } from "../fingerprint-import-comparison.ts";
+import { formatSeedHex } from "../fingerprint-persona.ts";
 import type { ImportOverrides } from "../inbox.ts";
 
 /** Readiness metadata supplied by the desktop parent process. */
@@ -98,6 +99,12 @@ export interface UiProfile {
   fpCapturedAt: string;
   /** Redacted historical import comparison, recomputed from saved samples rather than a legacy verdict. */
   fpImportComparison: FingerprintImportComparison | null;
+  /** Non-sensitive 8-char uppercase hex fingerprint seed identifier. */
+  seedHex?: string;
+  /** Configured persona OS family (e.g. "windows", "macos", "linux"). */
+  platformOs?: string;
+  /** Configured BCP-47 locale (e.g. "en-US", "zh-CN"). */
+  locale?: string;
 }
 
 /** Ephemeral validators. Keep neither roster contents nor profile secrets. */
@@ -212,6 +219,9 @@ export function listUiProfiles(store: ProfileStore): UiProfile[] {
       fpVerdict: p.fpVerdict ?? null,
       fpCapturedAt: p.fpObserved?.capturedAt ?? "",
       fpImportComparison: buildFingerprintImportComparison(p.fpExpected, p.fpObserved),
+      seedHex: formatSeedHex(p.fingerprintSeed),
+      platformOs: p.platformOs || undefined,
+      locale: p.locale || undefined,
     };
   });
 }
