@@ -1000,7 +1000,7 @@ export async function createUiQaFixture(rows = 8, preview: { frameless?: boolean
     } finally { Bun.serve = serve; }
     const sourceOrigin = `http://127.0.0.1:${production.port}`;
     server = Bun.serve({
-      hostname: "127.0.0.1", port: 0, development: false,
+      hostname: "127.0.0.1", port: 0, development: false, idleTimeout: 0,
       async fetch(request, runtime) {
         const boundary = rejectUntrustedLocalRequest(request, { port: runtime.port, requireHost: true, clientAddress: runtime.requestIP(request)?.address });
         if (boundary) return boundary;

@@ -118,6 +118,7 @@ test("ScriptsPage sidebar search filters saved scripts alongside language pills 
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(titleInput, "Cookie Warmup Draft");
       titleInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       titleInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      titleInput.dispatchEvent(new dom.window.KeyboardEvent("keyup", { bubbles: true }));
     });
     expect(dom.container.textContent).toContain("Your changes are not saved yet.");
 
@@ -127,6 +128,7 @@ test("ScriptsPage sidebar search filters saved scripts alongside language pills 
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "storefront");
       searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       searchInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      searchInput.dispatchEvent(new dom.window.KeyboardEvent("keyup", { bubbles: true }));
     });
     expect([...dom.container.querySelectorAll<HTMLButtonElement>(".script-row")].map((el) => el.dataset.scriptId)).toEqual(["s1", "s3"]);
 

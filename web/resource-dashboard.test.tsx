@@ -672,6 +672,8 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
     await act(async () => {
       Object.getOwnPropertyDescriptor(h.dom.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "CPU");
       searchInput.dispatchEvent(new h.dom.Event("input", { bubbles: true }) as unknown as Event);
+      searchInput.dispatchEvent(new h.dom.Event("change", { bubbles: true }) as unknown as Event);
+      searchInput.dispatchEvent(new h.dom.KeyboardEvent("keyup", { bubbles: true }) as unknown as Event);
     });
     const visibleRunning = [...h.container.querySelectorAll<HTMLElement>('[role="listitem"] strong')].map((el) => el.textContent);
     expect(visibleRunning).toEqual(["CPU Runner"]);

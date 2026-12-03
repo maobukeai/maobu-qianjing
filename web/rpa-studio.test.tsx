@@ -179,6 +179,7 @@ test("RpaTemplatesPanel supports category pills, visual step pipeline, profile s
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(concurrencyInput, "1");
       concurrencyInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       concurrencyInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      concurrencyInput.dispatchEvent(new dom.window.KeyboardEvent("keyup", { bubbles: true }));
     });
     expect(dom.container.querySelector('[data-testid="rpa-batch-eta"]')?.textContent).toContain("~10s");
 
@@ -194,6 +195,7 @@ test("RpaTemplatesPanel supports category pills, visual step pipeline, profile s
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "Europe");
       searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       searchInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      searchInput.dispatchEvent(new dom.window.KeyboardEvent("keyup", { bubbles: true }));
     });
     expect(dom.container.querySelectorAll(".rpa-profile-chip").length).toBe(1);
     expect(dom.container.querySelector(".rpa-profile-chip")?.textContent).toContain("EU Shop 1");

@@ -826,7 +826,7 @@ test("exposes RPA templates, runs queue, per-run stop, artifact security (no sym
         expect(res?.status).toBe(401);
     }
 
-    // Templates endpoint returns all 4 built-in templates.
+    // Templates endpoint returns all 7 built-in templates.
     const templatesRes = await handleUiRequest(
         new Request("http://127.0.0.1/ui/api/scripts/templates", { headers: authHeaders }),
         {} as any,
@@ -840,6 +840,9 @@ test("exposes RPA templates, runs queue, per-run stop, artifact security (no sym
         "batch-status-check",
         "page-health-snapshot",
         "form-fill-skeleton",
+        "fingerprint-self-audit",
+        "natural-feed-reader",
+        "storage-hygiene-audit",
     ]);
 
     // Run a built-in template directly via template:<id> and verify receipts & artifact route.
