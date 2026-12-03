@@ -9,14 +9,39 @@ import { MotionPresence } from "./desktop-motion.tsx";
 import { AppIcon, useConfirmDialog } from "./ui-primitives.tsx";
 import "./trash.css";
 
-export function filterTrash(profiles: readonly TrashProfileView[], groups: string[] | null, search: string): TrashProfileView[] {
+export type TrashAgeFilter = "all" | "24h" | "7d_plus";
+const TRASH_DAY_MS = 24 * 60 * 60 * 1000;
+
+export function filterTrashByAge(
+  profiles: readonly TrashProfileView[],
+  ageFilter: TrashAgeFilter,
+  nowMs: number = Date.now(),
+): TrashProfileView[] {
+  if (ageFilter === "all") return [...profiles];
+  const cutoff24h = nowMs - TRASH_DAY_MS;
+  const cutoff7d = nowMs - 7 * TRASH_DAY_MS;
+  return profiles.filter((profile) => {
+    if (!Number.isFinite(profile.trashedAt)) return false;
+    if (ageFilter === "24h") return profile.trashedAt >= cutoff24h;
+    return profile.trashedAt <= cutoff7d;
+  });
+}
+
+export function filterTrash(
+  profiles: readonly TrashProfileView[],
+  groups: string[] | null,
+  search: string,
+  ageFilter: TrashAgeFilter = "all",
+  nowMs?: number,
+): TrashProfileView[] {
   const query = search.trim().toLowerCase();
   const scope = groups === null ? null : new Set(groups);
-  return profiles.filter(
+  const scoped = profiles.filter(
     profile =>
       (!scope || scope.has(profile.group))
       && (!query || [profile.id, profile.name, profile.group].some(value => value.toLowerCase().includes(query))),
   );
+  return ageFilter === "all" ? scoped : filterTrashByAge(scoped, ageFilter, nowMs);
 }
 
 const entryStamp = (profile: TrashProfileView) => `${profile.trashedAt}:${profile.version ?? "none"}`;
@@ -356,6 +381,7 @@ export function TrashPage({ active = true, onChanged, folderTree = [], onTaskSna
   const [foldersExpanded, setFoldersExpanded] = useState(false);
   const folderFiltersId = useId();
   const [search, setSearch] = useState("");
+  const [ageFilter, setAgeFilter] = useState<TrashAgeFilter>("all");
   const [page, setPage] = useState(0);
   const [confirmedGone, setConfirmedGone] = useState<ReadonlyMap<string, string>>(new Map());
   const refreshButton = useRef<HTMLButtonElement>(null);
@@ -406,7 +432,17 @@ export function TrashPage({ active = true, onChanged, folderTree = [], onTaskSna
     selection.set(targets.map(profile => profile.id), checked);
   };
 
-  const filtered = useMemo(() => filterTrash(profiles, folders.length ? folders : null, search), [profiles, folders, search]);
+  const filtered = useMemo(
+    () => filterTrash(profiles, folders.length ? folders : null, search, ageFilter),
+    [profiles, folders, search, ageFilter],
+  );
+  const ageCounts = useMemo(() => {
+    const now = Date.now();
+    return {
+      recent: filterTrashByAge(profiles, "24h", now).length,
+      old: filterTrashByAge(profiles, "7d_plus", now).length,
+    };
+  }, [profiles]);
   const folderProfiles = useMemo(() => filterTrash(profiles, folders, ""), [profiles, folders]);
   const groupDetails = useMemo(() => buildFolderTree(folderTree), [folderTree]);
   const groupCounts = useMemo(() => {
@@ -487,6 +523,7 @@ export function TrashPage({ active = true, onChanged, folderTree = [], onTaskSna
   const resetFilters = () => {
     setSearch("");
     setFolders([]);
+    setAgeFilter("all");
     setPage(0);
     resultsRegion.current?.focus();
   };
@@ -652,37 +689,87 @@ export function TrashPage({ active = true, onChanged, folderTree = [], onTaskSna
         </aside>}
 
         <section ref={resultsRegion} tabIndex={-1} className="tools-panel trash-results" aria-label={t("Deleted profiles")}>
-          {profiles.length > 0 && <div className="trash-search">
-            <div className="trash-search-field">
-              <AppIcon name="search" className="sm" />
-              <input
-                className="input"
-                aria-label={t("Search Trash")}
-                type="search"
-                placeholder={t("Search by name, ID, or folder…")}
-                value={search}
-                onChange={event => {
-                  setSearch(event.target.value);
-                  setPage(0);
-                }}
-              />
-            </div>
-            {filtered.length > 0 && <button
-              type="button"
-              className="btn"
-              onClick={() => choose(filtered, !allResultsSelected)}
-            >
-              {t(
-                allResultsSelected ? "Unselect {count} matching results" : "Select all {count} results",
-                { count: filtered.length },
-              )}
-            </button>}
-            {filtered.length > 0 && (search || folders.length > 0) && (
-              <button type="button" className="btn ghost" onClick={resetFilters}>
-                {t("Reset Trash filters")}
-              </button>
-            )}
-          </div>}
+          {read.loaded && profiles.length > 0 && (
+            <>
+              <div className="trash-search">
+                <div className="trash-search-field">
+                  <AppIcon name="search" className="sm" />
+                  <input
+                    className="input"
+                    aria-label={t("Search Trash")}
+                    type="search"
+                    placeholder={t("Search by name, ID, or folder…")}
+                    value={search}
+                    onChange={event => {
+                      setSearch(event.target.value);
+                      setPage(0);
+                    }}
+                  />
+                </div>
+                {filtered.length > 0 && <button
+                  type="button"
+                  className="btn"
+                  onClick={() => choose(filtered, !allResultsSelected)}
+                >
+                  {t(
+                    allResultsSelected ? "Unselect {count} matching results" : "Select all {count} results",
+                    { count: filtered.length },
+                  )}
+                </button>}
+                {filtered.length > 0 && (search || folders.length > 0 || ageFilter !== "all") && (
+                  <button type="button" className="btn ghost" onClick={resetFilters}>
+                    {t("Reset Trash filters")}
+                  </button>
+                )}
+              </div>
+              <div
+                className="trash-task-filters"
+                role="group"
+                aria-label={t("Filter Trash by age")}
+                data-trash-age-bar
+                style={{ justifyContent: "space-between", alignItems: "center", borderTop: 0, borderBottom: "1px solid var(--line-soft)" }}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  {([
+                    ["all", "All"],
+                    ["24h", "Within 24h"],
+                    ["7d_plus", "7+ days old"],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className="btn xs ghost"
+                      data-trash-age={key}
+                      aria-pressed={ageFilter === key}
+                      onClick={() => {
+                        setAgeFilter(key);
+                        setPage(0);
+                      }}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginInlineStart: "auto", minWidth: 0 }}>
+                  <span className="trash-kpi-pill is-accent" data-trash-summary="visible">
+                    {t("Showing {visible} of {total}", {
+                      visible: filtered.length.toLocaleString(language),
+                      total: profiles.length.toLocaleString(language),
+                    })}
+                  </span>
+                  {ageCounts.old > 0 ? (
+                    <span className="trash-kpi-pill is-warn" data-trash-summary="aged">
+                      {t("{count} aged 7d+", { count: ageCounts.old.toLocaleString(language) })}
+                    </span>
+                  ) : ageCounts.recent > 0 ? (
+                    <span className="trash-kpi-pill" data-trash-summary="recent">
+                      {t("{count} within 24h", { count: ageCounts.recent.toLocaleString(language) })}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </>
+          )}
 
           {chosenState.ids.length > 0 && (
             <div className="trash-selection">

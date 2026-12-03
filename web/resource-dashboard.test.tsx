@@ -6,6 +6,7 @@ import type { Root } from "react-dom/client";
 import { DataSaverSettings } from "./data-saver-settings.tsx";
 import { I18nProvider } from "./i18n.tsx";
 import {
+  computeMemoryAllocation,
   ProfileResourceChip,
   ResourceDashboardDrawer,
   ResourceTopCapsule,
@@ -548,5 +549,165 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
     expect(batch.hibernated).toEqual(["p1"]);
     expect(batch.skippedCount).toBe(1);
     expect(batch.unsavedCount).toBe(1);
+  });
+
+  test("computeMemoryAllocation partitions browser, system other, and available RAM summing to 100%", () => {
+    const sample = makeSnapshot();
+    const alloc = computeMemoryAllocation(sample.host, sample.totals.totalRssBytes);
+    expect(alloc.browserBytes).toBe(sample.totals.totalRssBytes);
+    expect(alloc.availableBytes).toBe(sample.host.availableBytes);
+    expect(alloc.browserBytes + alloc.systemOtherBytes + alloc.availableBytes).toBe(sample.host.totalBytes);
+    expect(Math.round(alloc.browserPct + alloc.systemOtherPct + alloc.availablePct)).toBe(100);
+
+    // Zero host total edge case
+    const zero = computeMemoryAllocation({ totalBytes: 0, availableBytes: 0 }, 512);
+    expect(zero.browserPct).toBe(0);
+    expect(zero.availablePct).toBe(100);
+  });
+
+  test("ResourceDashboardDrawer shows 3-segment RAM bar, conditional search (>= 3), and Focus window action", async () => {
+    const h = await createHarness();
+    dispose = h.cleanup;
+    const focused: string[] = [];
+    const baseActions: ResourceDashboardActions = {
+      trimProfile: async () => ({ ok: true, results: [], totalFreedBytes: 0, skipped: false }),
+      trimAll: async () => ({ ok: true, results: [], totalFreedBytes: 0 }),
+      hibernate: async (id) => ({ ok: true, hibernated: [id], failed: [], outcome: "saved" }),
+      hibernateAll: async () => ({ ok: true, hibernated: [], failed: [], skippedCount: 0, unsavedCount: 0 }),
+      wake: async () => ({ ok: true }),
+    };
+
+    // 1. With 2 total environments (< 3) and no desktop/focus action: search & Focus window are hidden
+    const smallSample = makeSnapshot({
+      hibernatedProfileIds: [],
+      watermark: {
+        ...makeSnapshot().watermark,
+        level: "critical",
+      },
+    });
+    const smallMonitor = {
+      snapshot: smallSample,
+      byProfileId: new Map(smallSample.profiles.map((p) => [p.profileId, p])),
+      hibernatedIds: new Set<string>(),
+      streaming: true,
+      reconnecting: false,
+      unsupported: false,
+      refreshNow: async () => {},
+    };
+
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <ResourceDashboardDrawer
+            open
+            onClose={() => {}}
+            profiles={[
+              { id: "p1", name: "Heavy Store", engine: "chromium", running: true },
+              { id: "p2", name: "CPU Runner", engine: "firefox", running: true },
+            ]}
+            monitor={smallMonitor}
+            onRefreshRoster={async () => {}}
+            actions={baseActions}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const ramBar = h.container.querySelector<HTMLElement>("[data-resdash-ram-bar]")!;
+    expect(ramBar).toBeTruthy();
+    expect(ramBar.dataset.watermark).toBe("critical");
+    expect(ramBar.querySelector('[data-ram-segment="browser"]')?.className).toContain("wm-critical");
+    expect(ramBar.querySelector('[data-ram-segment="system"]')).toBeTruthy();
+    expect(ramBar.querySelector('[data-ram-segment="available"]')).toBeTruthy();
+    expect(h.container.querySelector('input[aria-label="Filter environments by name"]')).toBeNull();
+    expect([...h.container.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Focus window")).toBe(false);
+
+    // 2. With 3 total environments (2 running + 1 hibernated) and actions.focus provided: search & Focus window appear
+    const fullSample = makeSnapshot();
+    const fullMonitor = {
+      snapshot: fullSample,
+      byProfileId: new Map(fullSample.profiles.map((p) => [p.profileId, p])),
+      hibernatedIds: new Set(fullSample.hibernatedProfileIds),
+      streaming: true,
+      reconnecting: false,
+      unsupported: false,
+      refreshNow: async () => {},
+    };
+    const focusActions: ResourceDashboardActions = {
+      ...baseActions,
+      focus: async (id) => { focused.push(id); },
+    };
+
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <ResourceDashboardDrawer
+            open
+            onClose={() => {}}
+            profiles={[
+              { id: "p1", name: "Heavy Store", engine: "chromium", running: true },
+              { id: "p2", name: "CPU Runner", engine: "firefox", running: true },
+              { id: "p3", name: "Sleeping Store", engine: "chromium", running: false },
+            ]}
+            monitor={fullMonitor}
+            onRefreshRoster={async () => {}}
+            actions={focusActions}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const searchInput = h.container.querySelector<HTMLInputElement>('input[aria-label="Filter environments by name"]')!;
+    expect(searchInput).toBeTruthy();
+    const focusBtns = [...h.container.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (b) => b.textContent?.trim() === "Focus window",
+    );
+    expect(focusBtns).toHaveLength(2);
+    await act(async () => { focusBtns[0]!.click(); });
+    await h.flush();
+    expect(focused).toEqual(["p1"]);
+    expect(h.container.querySelector(".tools-notice")?.textContent).toContain("Heavy Store");
+
+    // Filter by name narrows running rows
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(h.dom.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "CPU");
+      searchInput.dispatchEvent(new h.dom.Event("input", { bubbles: true }) as unknown as Event);
+    });
+    const visibleRunning = [...h.container.querySelectorAll<HTMLElement>('[role="listitem"] strong')].map((el) => el.textContent);
+    expect(visibleRunning).toEqual(["CPU Runner"]);
+
+    // 3. When Tauri desktop bridge is available without actions.focus, Focus window invokes runWindowAction("focus")
+    const invoked: Array<{ cmd: string; args: unknown }> = [];
+    (h.dom as unknown as { __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        invoked.push({ cmd, args });
+        return { affected: ["p2"], missing: [] };
+      },
+    };
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <ResourceDashboardDrawer
+            open
+            onClose={() => {}}
+            profiles={[
+              { id: "p1", name: "Heavy Store", engine: "chromium", running: true },
+              { id: "p2", name: "CPU Runner", engine: "firefox", running: true },
+              { id: "p3", name: "Sleeping Store", engine: "chromium", running: false },
+            ]}
+            monitor={fullMonitor}
+            onRefreshRoster={async () => {}}
+            actions={baseActions}
+          />
+        </I18nProvider>,
+      );
+    });
+    const desktopFocusBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Focus window",
+    )!;
+    expect(desktopFocusBtn).toBeTruthy();
+    await act(async () => { desktopFocusBtn.click(); });
+    await h.flush();
+    expect(invoked).toEqual([{ cmd: "window_action", args: { req: { action: "focus", profileIds: ["p2"] } } }]);
   });
 });

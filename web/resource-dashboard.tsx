@@ -16,6 +16,7 @@ import {
   type WatermarkLevel,
 } from "./resource-monitor-api.ts";
 import { AppIcon as Icon, useDialogKeyboard } from "./ui-primitives.tsx";
+import { isWindowControlDesktopAvailable, runWindowAction } from "./window-control-api.ts";
 import "./resource-dashboard.css";
 
 const WATERMARK_LABELS: Record<WatermarkLevel, string> = {
@@ -24,6 +25,48 @@ const WATERMARK_LABELS: Record<WatermarkLevel, string> = {
   high: "High load",
   critical: "Critical",
 };
+
+export interface MemoryAllocationBreakdown {
+  browserBytes: number;
+  systemOtherBytes: number;
+  availableBytes: number;
+  browserPct: number;
+  systemOtherPct: number;
+  availablePct: number;
+}
+
+/** Computes bounded three-segment host & browser RAM breakdown summing to 100%. */
+export function computeMemoryAllocation(
+  host: Pick<MetricsSnapshot["host"], "totalBytes" | "availableBytes">,
+  totalRssBytes: number,
+): MemoryAllocationBreakdown {
+  const total = Math.max(0, host.totalBytes);
+  if (total <= 0) {
+    return {
+      browserBytes: 0,
+      systemOtherBytes: 0,
+      availableBytes: 0,
+      browserPct: 0,
+      systemOtherPct: 0,
+      availablePct: 100,
+    };
+  }
+  const availableBytes = Math.max(0, Math.min(total, host.availableBytes));
+  const usedBudget = Math.max(0, total - availableBytes);
+  const browserBytes = Math.max(0, Math.min(usedBudget, totalRssBytes));
+  const systemOtherBytes = Math.max(0, usedBudget - browserBytes);
+  const browserPct = (browserBytes / total) * 100;
+  const systemOtherPct = (systemOtherBytes / total) * 100;
+  const availablePct = Math.max(0, 100 - browserPct - systemOtherPct);
+  return {
+    browserBytes,
+    systemOtherBytes,
+    availableBytes,
+    browserPct,
+    systemOtherPct,
+    availablePct,
+  };
+}
 
 export interface ResourceTopCapsuleProps {
   runningCount: number;
@@ -121,6 +164,7 @@ export interface ResourceDashboardActions {
   hibernate: (id: string) => ReturnType<typeof hibernateProfile>;
   hibernateAll: () => ReturnType<typeof hibernateProfilesBatch>;
   wake: (id: string) => Promise<unknown>;
+  focus?: (id: string) => Promise<unknown>;
 }
 
 const DEFAULT_ACTIONS: ResourceDashboardActions = {
@@ -155,12 +199,14 @@ export function ResourceDashboardDrawer({
   const drawerRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [sortBy, setSortBy] = useState<"rss" | "cpu">("rss");
+  const [searchQuery, setSearchQuery] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   useDialogKeyboard(drawerRef, open, onClose, () => closeRef.current);
 
   const snapshot = monitor.snapshot;
+  const canFocusWindow = isWindowControlDesktopAvailable() || !!actions.focus;
   const profileNames = useMemo(
     () => new Map(profiles.map((p) => [p.id, p])),
     [profiles],
@@ -184,6 +230,30 @@ export function ResourceDashboardDrawer({
       })),
     [snapshot?.hibernatedProfileIds, profileNames],
   );
+
+  const totalEnvironmentCount = ranked.length + hibernatedList.length;
+  const showSearch = totalEnvironmentCount >= 3;
+  const normalizedQuery = showSearch ? searchQuery.trim().toLowerCase() : "";
+
+  const filteredRanked = useMemo(() => {
+    if (!normalizedQuery) return ranked;
+    return ranked.filter((item) => {
+      const label = profileNames.get(item.profileId)?.name || item.name || item.profileId;
+      return (
+        label.toLowerCase().includes(normalizedQuery)
+        || item.profileId.toLowerCase().includes(normalizedQuery)
+        || item.engine.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [ranked, normalizedQuery, profileNames]);
+
+  const filteredHibernated = useMemo(() => {
+    if (!normalizedQuery) return hibernatedList;
+    return hibernatedList.filter((item) =>
+      item.name.toLowerCase().includes(normalizedQuery)
+      || item.id.toLowerCase().includes(normalizedQuery),
+    );
+  }, [hibernatedList, normalizedQuery]);
 
   const handleTrimOne = async (id: string, name: string) => {
     if (busyKey) return;
@@ -268,6 +338,27 @@ export function ResourceDashboardDrawer({
     }
   };
 
+  const handleFocusOne = async (id: string, name: string) => {
+    if (busyKey) return;
+    setBusyKey(`focus:${id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      if (actions.focus) {
+        await actions.focus(id);
+      } else {
+        await runWindowAction({ action: "focus", profileIds: [id] });
+      }
+      const msg = t("Focused window for {profile}.", { profile: name });
+      setNotice(msg);
+      onFlash?.(msg, "info");
+    } catch (failure) {
+      setError(t(failure instanceof Error ? failure.message : "Could not focus browser window."));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleWake = async (id: string, name: string) => {
     if (busyKey) return;
     setBusyKey(`wake:${id}`);
@@ -286,10 +377,14 @@ export function ResourceDashboardDrawer({
     }
   };
 
-  const loadRatio = snapshot
-    ? Math.max(0, Math.min(1, snapshot.host.memoryLoadPercent / 100))
-    : 0;
   const wmLevel = snapshot?.watermark.level ?? "normal";
+  const allocation = useMemo(
+    () =>
+      snapshot
+        ? computeMemoryAllocation(snapshot.host, snapshot.totals.totalRssBytes)
+        : null,
+    [snapshot],
+  );
 
   return (
     <MotionPresence present={open} kind="panel" exitMs={155}>
@@ -371,12 +466,54 @@ export function ResourceDashboardDrawer({
                       })}
                     </span>
                   </div>
-                  <div className="resdash-meter-track" aria-hidden="true">
-                    <div
-                      className={`resdash-meter-fill wm-${wmLevel}`}
-                      style={{ transform: `scaleX(${loadRatio})` }}
-                    />
-                  </div>
+                  {allocation && (
+                    <>
+                      <div
+                        className={`resdash-alloc-bar wm-${wmLevel}`}
+                        role="img"
+                        data-resdash-ram-bar
+                        data-watermark={wmLevel}
+                        aria-label={t("Host & browser RAM allocation: Maobu browsers {browser}, System other {system}, Available {free}", {
+                          browser: formatMemoryBytes(allocation.browserBytes),
+                          system: formatMemoryBytes(allocation.systemOtherBytes),
+                          free: formatMemoryBytes(allocation.availableBytes),
+                        })}
+                      >
+                        <div
+                          className={`resdash-alloc-seg is-browser wm-${wmLevel}`}
+                          data-ram-segment="browser"
+                          style={{ width: `${allocation.browserPct}%` }}
+                        />
+                        <div
+                          className="resdash-alloc-seg is-system"
+                          data-ram-segment="system"
+                          style={{ width: `${allocation.systemOtherPct}%` }}
+                        />
+                        <div
+                          className="resdash-alloc-seg is-free"
+                          data-ram-segment="available"
+                          style={{ width: `${allocation.availablePct}%` }}
+                        />
+                      </div>
+                      <div className="resdash-alloc-legend">
+                        <span className="resdash-alloc-item">
+                          <i className={`resdash-alloc-dot is-browser wm-${wmLevel}`} aria-hidden="true" />
+                          <span>{t("Maobu browsers")}</span>
+                          <strong>{formatMemoryBytes(allocation.browserBytes)}</strong>
+                        </span>
+                        <span className="resdash-alloc-item">
+                          <i className="resdash-alloc-dot is-system" aria-hidden="true" />
+                          <span>{t("System other")}</span>
+                          <strong>{formatMemoryBytes(allocation.systemOtherBytes)}</strong>
+                        </span>
+                        <span className="resdash-alloc-item">
+                          <i className="resdash-alloc-dot is-free" aria-hidden="true" />
+                          <span>{t("Available")}</span>
+                          <strong>{formatMemoryBytes(allocation.availableBytes)}</strong>
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div className="resdash-stats-row">
                     <div>
                       <span>{t("Browser RSS total")}</span>
@@ -432,13 +569,40 @@ export function ResourceDashboardDrawer({
                   </div>
                 </div>
 
+                {showSearch && (
+                  <div className="resdash-search">
+                    <Icon name="search" className="sm" />
+                    <input
+                      type="search"
+                      className="input"
+                      value={searchQuery}
+                      aria-label={t("Filter environments by name")}
+                      placeholder={t("Filter environments by name…")}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="btn xs ghost"
+                        onClick={() => setSearchQuery("")}
+                      >
+                        {t("Clear")}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {ranked.length === 0 ? (
                   <div className="tools-empty compact">
                     <p>{t("No browser environments are currently running.")}</p>
                   </div>
+                ) : filteredRanked.length === 0 ? (
+                  <div className="tools-empty compact">
+                    <p>{t("No matching environments.")}</p>
+                  </div>
                 ) : (
                   <div className="resdash-list" role="list" aria-label={t("Running browser resource usage")}>
-                    {ranked.map((item) => {
+                    {filteredRanked.map((item) => {
                       const label = profileNames.get(item.profileId)?.name || item.name || item.profileId;
                       return (
                         <div key={item.profileId} className="resdash-row" role="listitem">
@@ -453,6 +617,18 @@ export function ResourceDashboardDrawer({
                             <span className="muted">{formatCpuPercent(item.cpuPercent)}</span>
                           </div>
                           <div className="resdash-row-actions">
+                            {canFocusWindow && (
+                              <button
+                                type="button"
+                                className="btn xs ghost"
+                                disabled={!!busyKey}
+                                aria-label={t("Focus window for {profile}", { profile: label })}
+                                title={t("Focus window")}
+                                onClick={() => void handleFocusOne(item.profileId, label)}
+                              >
+                                {busyKey === `focus:${item.profileId}` ? t("Focusing…") : t("Focus window")}
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn xs"
@@ -476,14 +652,14 @@ export function ResourceDashboardDrawer({
                   </div>
                 )}
 
-                {hibernatedList.length > 0 && (
+                {filteredHibernated.length > 0 && (
                   <section className="resdash-sleeping" aria-label={t("Hibernated environments")}>
                     <div className="resdash-section-head">
                       <h3>{t("Hibernated environments")}</h3>
-                      <span>{t("{count} ready to wake", { count: hibernatedList.length })}</span>
+                      <span>{t("{count} ready to wake", { count: filteredHibernated.length })}</span>
                     </div>
                     <div className="resdash-list">
-                      {hibernatedList.map((item) => (
+                      {filteredHibernated.map((item) => (
                         <div key={item.id} className="resdash-row">
                           <div className="resdash-row-name">
                             <strong>{item.name}</strong>
