@@ -676,4 +676,226 @@ describe("ProxyVaultPanel & API", () => {
     const ingested = await ingestProxyVaultFromProfiles();
     expect(ingested).toEqual({ ingested: 2, skippedDuplicates: 1, bound: 3 });
   });
+
+  test("renders Intelligence Ribbon locally with zero extra mount fetches, filters via 5 KPI cards, and runs Auto-Match / Dedupe / Export modals", async () => {
+    const requests: Array<{ path: string; method: string; body?: unknown }> = [];
+    const entries: ProxyVaultEntry[] = [
+      makeEntry({
+        id: "pxv_fast",
+        name: "US Fast Free",
+        group: "US",
+        lastStatus: "working",
+        lastLatencyMs: 65,
+        boundProfiles: [],
+        riskLevel: "none",
+      }),
+      makeEntry({
+        id: "pxv_shared",
+        name: "EU Shared Risk",
+        group: "EU",
+        lastStatus: "working",
+        lastLatencyMs: 240,
+        riskLevel: "high",
+        boundProfiles: [
+          { profileId: "p1", name: "Env 1", group: "Ops", platform: "x.com", running: false, drifted: false, boundAt: 1 },
+          { profileId: "p2", name: "Env 2", group: "Ops", platform: "x.com", running: false, drifted: false, boundAt: 2 },
+        ],
+      }),
+      makeEntry({
+        id: "pxv_failed",
+        name: "JP Dead Node",
+        group: "APAC",
+        lastStatus: "failed",
+        lastLatencyMs: null,
+        boundProfiles: [],
+        riskLevel: "none",
+      }),
+    ];
+
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://127.0.0.1");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ path: url.pathname, method, body });
+
+      if (url.pathname === "/ui/api/shell-language") return Response.json({ ok: true, language: "en-US" });
+      if (url.pathname === "/ui/api/proxy-vault" && method === "GET") {
+        return Response.json({ ok: true, entries, groups: ["US", "EU", "APAC"] });
+      }
+      if (url.pathname === "/ui/api/proxy-vault/auto-match" && method === "POST") {
+        const pair = {
+          proxyId: "pxv_fast",
+          proxyLabel: "US Fast Free",
+          exitCountry: "US",
+          latencyMs: 65,
+          profileId: "p3",
+          profileName: "Fresh Env",
+          platform: "tiktok.com",
+          suggestedTimezone: "America/New_York",
+        };
+        if (body?.dryRun) {
+          return Response.json({
+            ok: true,
+            dryRun: true,
+            pairs: [pair],
+            unmatchedProfilesCount: 0,
+            remainingFreeProxiesCount: 0,
+          });
+        }
+        return Response.json({
+          ok: true,
+          dryRun: false,
+          matchedCount: 1,
+          pairs: [pair],
+          unmatchedProfilesCount: 0,
+          remainingFreeProxiesCount: 0,
+        });
+      }
+      if (url.pathname === "/ui/api/proxy-vault/dedupe" && method === "POST") {
+        if (body?.dryRun) {
+          return Response.json({
+            ok: true,
+            dryRun: true,
+            duplicateGroups: 1,
+            removableIds: ["pxv_failed"],
+            removedCount: 0,
+          });
+        }
+        return Response.json({
+          ok: true,
+          dryRun: false,
+          duplicateGroups: 1,
+          removableIds: ["pxv_failed"],
+          removedCount: 1,
+        });
+      }
+      if (url.pathname === "/ui/api/proxy-vault/export" && method === "POST") {
+        const fmt = body?.format ?? "redacted";
+        return Response.json({
+          ok: true,
+          format: fmt,
+          count: 3,
+          filename: fmt === "csv" ? "proxy-vault-export.csv" : `proxy-vault-${fmt}.txt`,
+          content: fmt === "redacted"
+            ? "socks5://us1.proxy.example:1080"
+            : "socks5://alice:secret@us1.proxy.example:1080",
+        });
+      }
+      return Response.json({ ok: false, error: "Unexpected" }, { status: 404 });
+    }) as typeof fetch;
+
+    const h = await createHarness(fakeFetch);
+    dispose = h.cleanup;
+    let changedCount = 0;
+
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <ProxyVaultPanel
+            active
+            profiles={[
+              { id: "p1", name: "Env 1", group: "Ops", platform: "x.com", running: false, proxy: "http://a:1" },
+              { id: "p2", name: "Env 2", group: "Ops", platform: "x.com", running: false, proxy: "http://a:1" },
+              { id: "p3", name: "Fresh Env", group: "Ops", platform: "tiktok.com", running: false, proxy: null },
+            ]}
+            onChanged={async () => { changedCount++; }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await h.flush();
+
+    // Zero extra mount fetches: must NOT call /intel automatically on mount
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/intel")).toBe(false);
+    expect(h.container.querySelector(".vault-intel-ribbon")).toBeTruthy();
+    expect(h.container.querySelectorAll(".vault-intel-kpi")).toHaveLength(5);
+    expect(h.container.textContent).toContain("Isolation score");
+
+    // Click Fast <=120ms KPI -> filters to 1 row (US Fast Free)
+    const fastKpi = h.container.querySelector<HTMLButtonElement>('.vault-intel-kpi[data-kpi="fast"]')!;
+    await act(async () => { fastKpi.click(); });
+    expect(h.container.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(h.container.textContent).toContain("US Fast Free");
+
+    // Click Shared & risk KPI -> filters to EU Shared Risk
+    const riskKpi = h.container.querySelector<HTMLButtonElement>('.vault-intel-kpi[data-kpi="shared_risk"]')!;
+    await act(async () => { riskKpi.click(); });
+    expect(h.container.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(h.container.textContent).toContain("EU Shared Risk");
+
+    // Click Failed KPI -> filters to JP Dead Node
+    const failedKpi = h.container.querySelector<HTMLButtonElement>('.vault-intel-kpi[data-kpi="failed"]')!;
+    await act(async () => { failedKpi.click(); });
+    expect(h.container.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(h.container.textContent).toContain("JP Dead Node");
+
+    // Click All proxies KPI -> restores all 3 rows
+    const allKpi = h.container.querySelector<HTMLButtonElement>('.vault-intel-kpi[data-kpi="all"]')!;
+    await act(async () => { allKpi.click(); });
+    expect(h.container.querySelectorAll("tbody tr")).toHaveLength(3);
+
+    // 1. Smart 1:1 Auto-Match flow: preview -> confirm apply
+    const autoMatchBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("Smart 1:1 Auto-Match"),
+    )!;
+    await act(async () => { autoMatchBtn.click(); });
+    await h.flush();
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/auto-match" && (r.body as any)?.dryRun === true)).toBe(true);
+    expect(h.container.textContent).toContain("Fresh Env");
+    expect(h.container.textContent).toContain("America/New_York");
+
+    const confirmMatchBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("Confirm & bind 1 pairs"),
+    )!;
+    await act(async () => { confirmMatchBtn.click(); });
+    await h.flush();
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/auto-match" && (r.body as any)?.dryRun === false)).toBe(true);
+    expect(changedCount).toBe(1);
+
+    // 2. Dedupe flow: preview -> confirm remove
+    const dedupeBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Dedupe",
+    )!;
+    await act(async () => { dedupeBtn.click(); });
+    await h.flush();
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/dedupe" && (r.body as any)?.dryRun === true)).toBe(true);
+    const removeDupBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("Remove 1 duplicates"),
+    )!;
+    await act(async () => { removeDupBtn.click(); });
+    await h.flush();
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/dedupe" && (r.body as any)?.dryRun === false)).toBe(true);
+
+    // 3. Export flow: default redacted works immediately; URI format requires security confirmation
+    const exportBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Export",
+    )!;
+    await act(async () => { exportBtn.click(); });
+    await h.flush();
+    const generateBtn = [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Generate export",
+    )!;
+    expect(generateBtn.disabled).toBe(false);
+    await act(async () => { generateBtn.click(); });
+    await h.flush();
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/export" && (r.body as any)?.format === "redacted")).toBe(true);
+
+    // Switch format to URI -> security warning appears & button disables until confirmed
+    const formatSelect = [...h.container.querySelectorAll<HTMLSelectElement>("select")].find(
+      (s) => s.value === "redacted",
+    )!;
+    await act(async () => {
+      formatSelect.value = "uri";
+      formatSelect.dispatchEvent(new h.dom.Event("change", { bubbles: true }) as unknown as Event);
+    });
+    expect(h.container.textContent).toContain("Security notice: Plaintext credentials will be exported");
+    expect(generateBtn.disabled).toBe(true);
+
+    const confirmExportChk = h.container.querySelector<HTMLInputElement>(".vault-risk-confirm-box input[type='checkbox']")!;
+    await act(async () => { confirmExportChk.click(); });
+    expect(generateBtn.disabled).toBe(false);
+    await act(async () => { generateBtn.click(); });
+    await h.flush();
+    expect(requests.some((r) => r.path === "/ui/api/proxy-vault/export" && (r.body as any)?.format === "uri")).toBe(true);
+  });
 });

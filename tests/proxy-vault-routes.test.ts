@@ -62,6 +62,9 @@ describe("handleProxyVaultRoutes", () => {
         ["/ui/api/proxy-vault/bind", "POST"],
         ["/ui/api/proxy-vault/sync-bound/pxv_0123456789abcdef", "POST"],
         ["/ui/api/proxy-vault/ingest-from-profiles", "POST"],
+        ["/ui/api/proxy-vault/auto-match", "POST"],
+        ["/ui/api/proxy-vault/dedupe", "POST"],
+        ["/ui/api/proxy-vault/export", "POST"],
       ];
 
       for (const [path, method] of mutatingCalls) {
@@ -342,6 +345,192 @@ describe("handleProxyVaultRoutes", () => {
       const ssrfBody = await ssrfRes.text();
       expect(ssrfBody).toContain("ssrf_blocked");
       expect(ssrfBody).not.toContain("NEVER_ECHO_THIS");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("GET /intel, POST /auto-match (dryRun & apply + alignGeo), POST /dedupe, and POST /export", async () => {
+    const store = makeStore();
+    try {
+      // Seed 2 stopped proxyless profiles + 3 vault entries (including 1 duplicate)
+      const p1 = buildNewProfile({ name: "Auto-1", group: "Ops", platform: "x.com" }, () => false);
+      p1.id = "auto01";
+      const p2 = buildNewProfile({ name: "Auto-2", group: "Ops", platform: "tiktok.com" }, () => false);
+      p2.id = "auto02";
+      store.upsertProfile(p1);
+      store.upsertProfile(p2);
+
+      const c1 = (await (
+        await callRoute(
+          jsonReq("/ui/api/proxy-vault", "POST", {
+            name: "US-Fast",
+            group: "US",
+            type: "socks5",
+            host: "198.51.100.61",
+            port: 1080,
+            user: "u_fast",
+            pass: "SECRET_AUTO_PASS",
+          }),
+          store,
+        )
+      ).json()) as any;
+      const c2 = (await (
+        await callRoute(
+          jsonReq("/ui/api/proxy-vault", "POST", {
+            name: "US-Fast-Dup",
+            group: "US",
+            type: "socks5",
+            host: "198.51.100.61",
+            port: 1080,
+            user: "u_fast",
+            pass: "SECRET_AUTO_PASS",
+          }),
+          store,
+        )
+      ).json()) as any;
+      const c3 = (await (
+        await callRoute(
+          jsonReq("/ui/api/proxy-vault", "POST", {
+            name: "DE-Slow",
+            group: "EU",
+            type: "http",
+            host: "198.51.100.62",
+            port: 8080,
+          }),
+          store,
+        )
+      ).json()) as any;
+
+      // Record check telemetry on c1 and c3
+      const { ProxyVaultStore } = await import("../src/proxy-vault/proxy-vault-store.ts");
+      const vault = new ProxyVaultStore(store);
+      vault.recordCheckResult(c1.id, { status: "working", latencyMs: 62, ip: "203.0.113.11", country: "US", region: "CA" });
+      vault.recordCheckResult(c3.id, { status: "working", latencyMs: 180, ip: "203.0.113.12", country: "DE" });
+
+      // 1. GET /ui/api/proxy-vault/intel
+      const intelRes = await callRoute(getReq("/ui/api/proxy-vault/intel"), store);
+      expect(intelRes.status).toBe(200);
+      const intelJson = (await intelRes.json()) as any;
+      expect(intelJson.ok).toBe(true);
+      expect(intelJson.intel).toMatchObject({
+        totalProxies: 3,
+        reachableCount: 2,
+        fastCount: 1,
+        unboundFreeCount: 3,
+        dedicated1to1Count: 0,
+        failedCount: 0,
+        unboundStoppedProfilesCount: 2,
+      });
+      expect(intelJson.intel.isolationScore).toBeGreaterThanOrEqual(0);
+      expect(intelJson.intel.isolationScore).toBeLessThanOrEqual(100);
+
+      // Method not allowed on /intel
+      const intelPost = await callRoute(jsonReq("/ui/api/proxy-vault/intel", "POST", {}), store);
+      expect(intelPost.status).toBe(405);
+
+      // 2. POST /ui/api/proxy-vault/auto-match (dryRun: true -> zero writes, zero credentials)
+      const dryRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/auto-match", "POST", { dryRun: true, alignGeo: true }),
+        store,
+      );
+      expect(dryRes.status).toBe(200);
+      const dryText = await dryRes.text();
+      expect(dryText).not.toContain("SECRET_AUTO_PASS");
+      expect(dryText).not.toContain("u_fast");
+      const dryJson = JSON.parse(dryText);
+      expect(dryJson.ok).toBe(true);
+      expect(dryJson.dryRun).toBe(true);
+      expect(dryJson.pairs).toHaveLength(2);
+      expect(dryJson.pairs[0].proxyId).toBe(c1.id);
+      expect(dryJson.pairs[0].suggestedTimezone).toBe("America/Los_Angeles");
+      expect(dryJson.pairs[1].proxyId).toBe(c3.id);
+      expect(dryJson.pairs[1].suggestedTimezone).toBe("Europe/Berlin");
+      expect(store.getProfile("auto01")!.proxy).toBeNull();
+
+      // 3. POST /ui/api/proxy-vault/auto-match (dryRun: false, alignGeo: true)
+      const applyMatchRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/auto-match", "POST", { dryRun: false, alignGeo: true }),
+        store,
+      );
+      expect(applyMatchRes.status).toBe(200);
+      const applyMatchJson = (await applyMatchRes.json()) as any;
+      expect(applyMatchJson).toMatchObject({
+        ok: true,
+        dryRun: false,
+        matchedCount: 2,
+        unmatchedProfilesCount: 0,
+      });
+      expect(store.getProfile("auto01")!.timezone).toBe("America/Los_Angeles");
+      expect(store.getProfile("auto02")!.timezone).toBe("Europe/Berlin");
+      expect(store.getProfile("auto02")!.locale).toBe("de-DE");
+
+      // 4. POST /ui/api/proxy-vault/dedupe (dryRun then apply -> keeps bound c1, removes unbound duplicate c2)
+      const dedupeDryRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/dedupe", "POST", { dryRun: true }),
+        store,
+      );
+      const dedupeDryJson = (await dedupeDryRes.json()) as any;
+      expect(dedupeDryJson).toEqual({
+        ok: true,
+        dryRun: true,
+        duplicateGroups: 1,
+        removableIds: [c2.id],
+        removedCount: 0,
+      });
+
+      const dedupeApplyRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/dedupe", "POST", { dryRun: false }),
+        store,
+      );
+      const dedupeApplyJson = (await dedupeApplyRes.json()) as any;
+      expect(dedupeApplyJson).toEqual({
+        ok: true,
+        dryRun: false,
+        duplicateGroups: 1,
+        removableIds: [c2.id],
+        removedCount: 1,
+      });
+
+      // 5. POST /ui/api/proxy-vault/export (redacted, uri, csv, and invalid format)
+      const expRedactedRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/export", "POST", { format: "redacted" }),
+        store,
+      );
+      const expRedacted = (await expRedactedRes.json()) as any;
+      expect(expRedacted.ok).toBe(true);
+      expect(expRedacted.format).toBe("redacted");
+      expect(expRedacted.count).toBe(2);
+      expect(expRedacted.content).toContain("socks5://198.51.100.61:1080");
+      expect(expRedacted.content).not.toContain("SECRET_AUTO_PASS");
+
+      const expUriRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/export", "POST", { ids: [c1.id], format: "uri" }),
+        store,
+      );
+      const expUri = (await expUriRes.json()) as any;
+      expect(expUri).toMatchObject({
+        ok: true,
+        format: "uri",
+        count: 1,
+        content: "socks5://u_fast:SECRET_AUTO_PASS@198.51.100.61:1080",
+      });
+
+      const expCsvRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/export", "POST", { group: "EU", format: "csv" }),
+        store,
+      );
+      const expCsv = (await expCsvRes.json()) as any;
+      expect(expCsv.ok).toBe(true);
+      expect(expCsv.count).toBe(1);
+      expect(expCsv.filename).toBe("proxy-vault-export.csv");
+      expect(expCsv.content).toContain("DE-Slow,EU,http,198.51.100.62,8080");
+
+      const badFormatRes = await callRoute(
+        jsonReq("/ui/api/proxy-vault/export", "POST", { format: "xml" }),
+        store,
+      );
+      expect(badFormatRes.status).toBe(400);
     } finally {
       store.close();
     }

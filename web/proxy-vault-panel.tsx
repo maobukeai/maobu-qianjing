@@ -4,11 +4,15 @@ import { useTranslation } from "./i18n.tsx";
 import { AppIcon as Icon, ConfirmDialog, ModalDialog } from "./ui-primitives.tsx";
 import {
   applyProxyVaultImport,
+  autoMatchProxyVault,
   bindProxyVaultEntries,
   checkProxyVaultStream,
+  computeProxyVaultIntel,
   createProxyVaultEntry,
+  dedupeProxyVault,
   deleteProxyVaultBatch,
   deleteProxyVaultEntry,
+  exportProxyVault,
   fetchProxyVault,
   fetchProxyVaultEdit,
   formatVaultEndpoint,
@@ -18,8 +22,12 @@ import {
   refreshProxyVaultIp,
   syncProxyVaultBoundProfiles,
   updateProxyVaultEntry,
+  type ProxyVaultAutoMatchResult,
   type ProxyVaultBindMode,
+  type ProxyVaultDedupeResult,
   type ProxyVaultEntry,
+  type ProxyVaultExportFormat,
+  type ProxyVaultExportResult,
   type ProxyVaultImportPreview,
   type ProxyVaultImportStrategy,
   type ProxyVaultProtocol,
@@ -177,6 +185,7 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [riskFilter, setRiskFilter] = useState<"all" | "high" | "medium" | "any">("all");
+  const [kpiFilter, setKpiFilter] = useState<"all" | "fast" | "free" | "shared_risk" | "failed">("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [checking, setChecking] = useState(false);
@@ -219,6 +228,33 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<{ ids: string[]; label: string } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Smart 1:1 Auto-Match modal state
+  const [autoMatchOpen, setAutoMatchOpen] = useState(false);
+  const [autoMatchProxyGroup, setAutoMatchProxyGroup] = useState("");
+  const [autoMatchProfileGroup, setAutoMatchProfileGroup] = useState("");
+  const [autoMatchIncludeUnchecked, setAutoMatchIncludeUnchecked] = useState(true);
+  const [autoMatchAlignGeo, setAutoMatchAlignGeo] = useState(true);
+  const [autoMatchPreview, setAutoMatchPreview] = useState<ProxyVaultAutoMatchResult | null>(null);
+  const [autoMatchBusy, setAutoMatchBusy] = useState<"preview" | "apply" | null>(null);
+  const [autoMatchError, setAutoMatchError] = useState<string | null>(null);
+
+  // Dedupe modal state
+  const [dedupeOpen, setDedupeOpen] = useState(false);
+  const [dedupePreview, setDedupePreview] = useState<ProxyVaultDedupeResult | null>(null);
+  const [dedupeBusy, setDedupeBusy] = useState<"preview" | "apply" | null>(null);
+  const [dedupeError, setDedupeError] = useState<string | null>(null);
+
+  // Export modal state
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportScope, setExportScope] = useState<"all" | "selected" | "group">("all");
+  const [exportGroup, setExportGroup] = useState("");
+  const [exportFormat, setExportFormat] = useState<ProxyVaultExportFormat>("redacted");
+  const [exportCredsConfirmed, setExportCredsConfirmed] = useState(false);
+  const [exportResult, setExportResult] = useState<ProxyVaultExportResult | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportCopied, setExportCopied] = useState(false);
 
   const loadVault = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -272,6 +308,23 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
       if (riskFilter === "high" && entry.riskLevel !== "high") return false;
       if (riskFilter === "medium" && entry.riskLevel !== "medium") return false;
       if (riskFilter === "any" && entry.riskLevel === "none") return false;
+      if (kpiFilter === "fast") {
+        if (entry.lastStatus !== "working" || entry.lastLatencyMs === null || entry.lastLatencyMs > 120) {
+          return false;
+        }
+      } else if (kpiFilter === "free") {
+        if (entry.boundProfiles.length !== 0 || (entry.lastStatus !== "working" && entry.lastStatus !== "unchecked")) {
+          return false;
+        }
+      } else if (kpiFilter === "shared_risk") {
+        if (entry.riskLevel === "none" && entry.boundProfiles.length < 2) {
+          return false;
+        }
+      } else if (kpiFilter === "failed") {
+        if (entry.lastStatus !== "failed" && entry.lastStatus !== "unavailable" && entry.lastStatus !== "unsupported") {
+          return false;
+        }
+      }
       if (needle) {
         const haystack = [
           entry.name,
@@ -288,7 +341,19 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
       }
       return true;
     });
-  }, [entries, groupFilter, riskFilter, search]);
+  }, [entries, groupFilter, riskFilter, kpiFilter, search]);
+
+  const intel = useMemo(() => computeProxyVaultIntel(entries, profiles), [entries, profiles]);
+
+  const profileGroups = useMemo(
+    () => [...new Set(profiles.map((p) => p.group).filter(Boolean))].sort(),
+    [profiles],
+  );
+
+  const entryById = useMemo(
+    () => new Map(entries.map((entry) => [entry.id, entry] as const)),
+    [entries],
+  );
 
   const stats = useMemo(() => {
     let working = 0;
@@ -730,6 +795,172 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
     }
   };
 
+  // ---- Smart 1:1 Auto-Match modal ----
+  const runAutoMatchPreview = async (overrides?: {
+    group?: string;
+    profileGroup?: string;
+    includeUnchecked?: boolean;
+    alignGeo?: boolean;
+  }) => {
+    const group = overrides?.group ?? autoMatchProxyGroup;
+    const profileGroup = overrides?.profileGroup ?? autoMatchProfileGroup;
+    const includeUnchecked = overrides?.includeUnchecked ?? autoMatchIncludeUnchecked;
+    const alignGeo = overrides?.alignGeo ?? autoMatchAlignGeo;
+    setAutoMatchBusy("preview");
+    setAutoMatchError(null);
+    try {
+      const preview = await autoMatchProxyVault({
+        dryRun: true,
+        ...(group ? { group } : {}),
+        ...(profileGroup ? { profileGroup } : {}),
+        includeUnchecked,
+        alignGeo,
+      });
+      setAutoMatchPreview(preview);
+    } catch (failure) {
+      setAutoMatchError(failure instanceof Error ? failure.message : t("Could not preview smart 1:1 auto-match."));
+    } finally {
+      setAutoMatchBusy(null);
+    }
+  };
+
+  const openAutoMatchModal = () => {
+    const initialGroup = groupFilter === "all" ? "" : groupFilter;
+    setAutoMatchProxyGroup(initialGroup);
+    setAutoMatchProfileGroup("");
+    setAutoMatchIncludeUnchecked(true);
+    setAutoMatchAlignGeo(true);
+    setAutoMatchPreview(null);
+    setAutoMatchError(null);
+    setAutoMatchOpen(true);
+    void runAutoMatchPreview({
+      group: initialGroup,
+      profileGroup: "",
+      includeUnchecked: true,
+      alignGeo: true,
+    });
+  };
+
+  const applyAutoMatch = async () => {
+    if (!autoMatchPreview || autoMatchPreview.pairs.length === 0 || autoMatchBusy) return;
+    setAutoMatchBusy("apply");
+    setAutoMatchError(null);
+    try {
+      const result = await autoMatchProxyVault({
+        dryRun: false,
+        ...(autoMatchProxyGroup ? { group: autoMatchProxyGroup } : {}),
+        ...(autoMatchProfileGroup ? { profileGroup: autoMatchProfileGroup } : {}),
+        includeUnchecked: autoMatchIncludeUnchecked,
+        alignGeo: autoMatchAlignGeo,
+      });
+      setAutoMatchOpen(false);
+      setNotice(
+        t("Auto-matched {matched} environments with dedicated 1:1 proxies ({unmatched} unmatched).", {
+          matched: result.matchedCount,
+          unmatched: result.unmatchedProfilesCount,
+        }),
+      );
+      await Promise.all([loadVault(), onChanged()]);
+    } catch (failure) {
+      setAutoMatchError(failure instanceof Error ? failure.message : t("Could not apply smart 1:1 bindings."));
+    } finally {
+      setAutoMatchBusy(null);
+    }
+  };
+
+  // ---- Dedupe modal ----
+  const openDedupeModal = async () => {
+    setDedupePreview(null);
+    setDedupeError(null);
+    setDedupeOpen(true);
+    setDedupeBusy("preview");
+    try {
+      const preview = await dedupeProxyVault(true);
+      setDedupePreview(preview);
+    } catch (failure) {
+      setDedupeError(failure instanceof Error ? failure.message : t("Could not scan duplicate proxies."));
+    } finally {
+      setDedupeBusy(null);
+    }
+  };
+
+  const applyDedupe = async () => {
+    if (!dedupePreview || dedupePreview.removableIds.length === 0 || dedupeBusy) return;
+    setDedupeBusy("apply");
+    setDedupeError(null);
+    try {
+      const result = await dedupeProxyVault(false);
+      setDedupeOpen(false);
+      setNotice(
+        t("Removed {count} redundant unbound duplicate proxies across {groups} duplicate groups.", {
+          count: result.removedCount,
+          groups: result.duplicateGroups,
+        }),
+      );
+      await loadVault();
+    } catch (failure) {
+      setDedupeError(failure instanceof Error ? failure.message : t("Could not remove duplicate proxies."));
+    } finally {
+      setDedupeBusy(null);
+    }
+  };
+
+  // ---- Export modal ----
+  const openExportModal = () => {
+    setExportScope(selectedIds.size > 0 ? "selected" : "all");
+    setExportGroup(groupFilter === "all" ? "" : groupFilter);
+    setExportFormat("redacted");
+    setExportCredsConfirmed(false);
+    setExportResult(null);
+    setExportError(null);
+    setExportCopied(false);
+    setExportOpen(true);
+  };
+
+  const runExport = async () => {
+    if (exportBusy) return;
+    if (exportFormat !== "redacted" && !exportCredsConfirmed) return;
+    setExportBusy(true);
+    setExportError(null);
+    setExportCopied(false);
+    try {
+      const result = await exportProxyVault({
+        format: exportFormat,
+        ...(exportScope === "selected" && selectedIds.size > 0 ? { ids: [...selectedIds] } : {}),
+        ...(exportScope === "group" && exportGroup ? { group: exportGroup } : {}),
+      });
+      setExportResult(result);
+    } catch (failure) {
+      setExportError(failure instanceof Error ? failure.message : t("Could not export proxies."));
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const copyExportContent = async () => {
+    if (!exportResult) return;
+    try {
+      await navigator.clipboard?.writeText(exportResult.content);
+      setExportCopied(true);
+    } catch {
+      setExportError(t("Could not copy exported content to clipboard."));
+    }
+  };
+
+  const downloadExportFile = () => {
+    if (!exportResult) return;
+    const mime = exportResult.format === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8";
+    const blob = new Blob([exportResult.content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = exportResult.filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   if (!active) return null;
 
   const actionButtons = (
@@ -773,6 +1004,11 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
   );
 
   const reachableRate = stats.total > 0 ? Math.round((stats.working / stats.total) * 100) : 0;
+  const scoreTone =
+    intel.isolationScore >= 80 ? "tone-good" : intel.isolationScore >= 55 ? "tone-warn" : "tone-danger";
+  const toggleKpiFilter = (next: "all" | "fast" | "free" | "shared_risk" | "failed") => {
+    setKpiFilter((current) => (next === "all" ? "all" : current === next ? "all" : next));
+  };
 
   return (
     <div className="proxy-vault-panel" data-proxy-vault-panel>
@@ -785,52 +1021,108 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
           </div>
         )}
 
-        {entries.length > 0 && <div className="vault-summary-grid" aria-label={t("Proxy vault overview")}>
-          <div>
-            <div className="vault-kpi-head">
-              <span>{t("Saved proxies")}</span>
-              {groups.length > 0 && <small>{groups.length} {t("Groups")}</small>}
+        {entries.length > 0 && (
+          <div className="vault-intel-ribbon" aria-label={t("Proxy fleet intelligence")}>
+            <div className="vault-intel-score-row">
+              <div className="vault-intel-score-main">
+                <div className="vault-intel-score-head">
+                  <span className="vault-intel-eyebrow">
+                    <Icon name="shieldCheck" className="sm" />
+                    {t("Isolation score")}
+                  </span>
+                  <strong className={`vault-intel-score-num ${scoreTone}`} data-isolation-score={intel.isolationScore}>
+                    {intel.isolationScore}
+                    <small>/100</small>
+                  </strong>
+                </div>
+                <div
+                  className="vault-intel-score-bar"
+                  role="progressbar"
+                  aria-label={t("Isolation score")}
+                  aria-valuenow={intel.isolationScore}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <span className={scoreTone} style={{ width: `${intel.isolationScore}%` }} />
+                </div>
+              </div>
+              <div className="vault-intel-score-meta">
+                <span>{t("{count} dedicated 1:1", { count: intel.dedicated1to1Count })}</span>
+                <span>{t("{rate}% reachable", { rate: reachableRate })}</span>
+                {stats.avgLatencyMs !== null && <span>{t("Avg {ms} ms", { ms: stats.avgLatencyMs })}</span>}
+                {intel.unboundStoppedProfilesCount > 0 && (
+                  <button
+                    type="button"
+                    className="vault-intel-pending-pill"
+                    onClick={openAutoMatchModal}
+                  >
+                    {t("{count} stopped environments without proxy", { count: intel.unboundStoppedProfilesCount })}
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="vault-kpi-value">
-              <strong>{stats.total.toLocaleString()}</strong>
+
+            <div className="vault-intel-kpi-grid" role="group" aria-label={t("Quick fleet filters")}>
+              <button
+                type="button"
+                className="vault-intel-kpi"
+                data-kpi="all"
+                aria-pressed={kpiFilter === "all"}
+                onClick={() => toggleKpiFilter("all")}
+              >
+                <span className="vault-intel-kpi-label">{t("All proxies")}</span>
+                <strong className="vault-intel-kpi-num">{intel.totalProxies.toLocaleString()}</strong>
+                <small className="vault-intel-kpi-sub">{t("{count} reachable", { count: intel.reachableCount })}</small>
+              </button>
+              <button
+                type="button"
+                className="vault-intel-kpi tone-good"
+                data-kpi="fast"
+                aria-pressed={kpiFilter === "fast"}
+                onClick={() => toggleKpiFilter("fast")}
+              >
+                <span className="vault-intel-kpi-label">{t("Fast ≤120ms")}</span>
+                <strong className="vault-intel-kpi-num">{intel.fastCount.toLocaleString()}</strong>
+                <small className="vault-intel-kpi-sub">{t("Low-latency pool")}</small>
+              </button>
+              <button
+                type="button"
+                className="vault-intel-kpi tone-accent"
+                data-kpi="free"
+                aria-pressed={kpiFilter === "free"}
+                onClick={() => toggleKpiFilter("free")}
+              >
+                <span className="vault-intel-kpi-label">{t("Free 1:1 ready")}</span>
+                <strong className="vault-intel-kpi-num">{intel.unboundFreeCount.toLocaleString()}</strong>
+                <small className="vault-intel-kpi-sub">{t("Unbound & healthy")}</small>
+              </button>
+              <button
+                type="button"
+                className="vault-intel-kpi tone-danger"
+                data-kpi="shared_risk"
+                aria-pressed={kpiFilter === "shared_risk"}
+                onClick={() => toggleKpiFilter("shared_risk")}
+              >
+                <span className="vault-intel-kpi-label">{t("Shared & risk")}</span>
+                <strong className="vault-intel-kpi-num">{intel.sharedRiskCount.toLocaleString()}</strong>
+                <small className="vault-intel-kpi-sub">
+                  {t("{high} high · {medium} med", { high: stats.highRisk, medium: stats.mediumRisk })}
+                </small>
+              </button>
+              <button
+                type="button"
+                className="vault-intel-kpi tone-warn"
+                data-kpi="failed"
+                aria-pressed={kpiFilter === "failed"}
+                onClick={() => toggleKpiFilter("failed")}
+              >
+                <span className="vault-intel-kpi-label">{t("Connection failed")}</span>
+                <strong className="vault-intel-kpi-num">{intel.failedCount.toLocaleString()}</strong>
+                <small className="vault-intel-kpi-sub">{t("Needs check or replacement")}</small>
+              </button>
             </div>
           </div>
-          <div>
-            <div className="vault-kpi-head">
-              <span>{t("Reachable")}</span>
-              <small className={stats.working > 0 ? "tone-good" : ""}>{reachableRate}%</small>
-            </div>
-            <div className="vault-kpi-value">
-              <strong className={stats.working > 0 ? "tone-good" : ""}>{stats.working.toLocaleString()}</strong>
-              {stats.avgLatencyMs !== null && <small>{stats.avgLatencyMs} ms</small>}
-            </div>
-            <div className="vault-health-bar" aria-hidden="true">
-              <span style={{ width: `${reachableRate}%` }} />
-            </div>
-          </div>
-          <div>
-            <div className="vault-kpi-head">
-              <span>{t("Association risks")}</span>
-            </div>
-            <div className="vault-kpi-value">
-              <strong className={stats.highRisk > 0 ? "tone-danger" : stats.mediumRisk > 0 ? "tone-warn" : ""}>
-                {stats.highRisk > 0 ? stats.highRisk.toLocaleString() : stats.mediumRisk.toLocaleString()}
-              </strong>
-              {stats.highRisk > 0 && (
-                <small>{t("{high} high · {medium} med", { high: stats.highRisk, medium: stats.mediumRisk })}</small>
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="vault-kpi-head">
-              <span>{t("Bound environments")}</span>
-              {stats.runningProfiles > 0 && <small>{t("Running")} {stats.runningProfiles}</small>}
-            </div>
-            <div className="vault-kpi-value">
-              <strong>{stats.boundProfiles.toLocaleString()}</strong>
-            </div>
-          </div>
-        </div>}
+        )}
 
         {syncPrompt && (
           <div className="vault-sync-banner" role="status">
@@ -912,11 +1204,12 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
                 >
                   <button
                     type="button"
-                    aria-pressed={riskFilter === "all" && groupFilter === "all"}
+                    aria-pressed={riskFilter === "all" && groupFilter === "all" && kpiFilter === "all"}
                     data-count={entries.length}
                     onClick={() => {
                       setGroupFilter("all");
                       setRiskFilter("all");
+                      setKpiFilter("all");
                     }}
                   >
                     {t("All proxy groups")}
@@ -979,6 +1272,7 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
                       onClick={() => {
                         setRiskFilter(opt.key);
                         setGroupFilter("all");
+                        if (opt.key === "all") setKpiFilter("all");
                       }}
                     >
                       {t(opt.label)}
@@ -1003,7 +1297,36 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
                     />
                   </label>
                 </div>
-                <span className="vault-visible-count">{filteredEntries.length} / {entries.length}</span>
+                <div className="vault-toolbar-actions">
+                  <button
+                    type="button"
+                    className="btn xs vault-smart-btn"
+                    disabled={unavailable || checking}
+                    onClick={openAutoMatchModal}
+                  >
+                    <Icon name="sync" className="sm" />
+                    {t("Smart 1:1 Auto-Match")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    disabled={unavailable || checking}
+                    onClick={() => void openDedupeModal()}
+                  >
+                    <Icon name="filter" className="sm" />
+                    {t("Dedupe")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    disabled={unavailable || checking}
+                    onClick={openExportModal}
+                  >
+                    <Icon name="export" className="sm" />
+                    {t("Export")}
+                  </button>
+                  <span className="vault-visible-count">{filteredEntries.length} / {entries.length}</span>
+                </div>
               </div>
 
               {filteredEntries.length === 0 ? (
@@ -1597,6 +1920,335 @@ export function ProxyVaultPanel({ active, profiles = [], onChanged, headerAction
                 />
                 {t("I understand the association risk and want to bind anyway")}
               </label>
+            </div>
+          )}
+        </div>
+      </ModalDialog>
+
+      {/* Smart 1:1 Auto-Match Modal */}
+      <ModalDialog
+        open={autoMatchOpen}
+        onClose={() => { if (!autoMatchBusy) setAutoMatchOpen(false); }}
+        title={t("Smart 1:1 Auto-Match")}
+        size="lg"
+        busy={!!autoMatchBusy}
+        footer={
+          <>
+            <button type="button" className="btn ghost" disabled={!!autoMatchBusy} onClick={() => setAutoMatchOpen(false)}>
+              {t("Cancel")}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={!!autoMatchBusy}
+              onClick={() => void runAutoMatchPreview()}
+            >
+              {autoMatchBusy === "preview" ? t("Previewing…") : t("Refresh preview")}
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!!autoMatchBusy || !autoMatchPreview || autoMatchPreview.pairs.length === 0}
+              onClick={() => void applyAutoMatch()}
+            >
+              {autoMatchBusy === "apply"
+                ? t("Applying…")
+                : t("Confirm & bind {count} pairs", { count: autoMatchPreview?.pairs.length ?? 0 })}
+            </button>
+          </>
+        }
+      >
+        <div className="vault-modal-grid">
+          {autoMatchError && <div className="tools-alert full" role="alert">{autoMatchError}</div>}
+          <label className="fld">
+            <span>{t("Proxy group scope")}</span>
+            <select
+              value={autoMatchProxyGroup}
+              onChange={(e) => {
+                const next = e.target.value;
+                setAutoMatchProxyGroup(next);
+                void runAutoMatchPreview({ group: next });
+              }}
+            >
+              <option value="">{t("All proxy groups")}</option>
+              <option value="__ungrouped__">{t("Ungrouped")}</option>
+              {groups.map((grp) => (
+                <option key={grp} value={grp}>{grp}</option>
+              ))}
+            </select>
+          </label>
+          <label className="fld">
+            <span>{t("Environment group scope")}</span>
+            <select
+              value={autoMatchProfileGroup}
+              onChange={(e) => {
+                const next = e.target.value;
+                setAutoMatchProfileGroup(next);
+                void runAutoMatchPreview({ profileGroup: next });
+              }}
+            >
+              <option value="">{t("All environment groups")}</option>
+              <option value="__ungrouped__">{t("Ungrouped")}</option>
+              {profileGroups.map((grp) => (
+                <option key={grp} value={grp}>{grp}</option>
+              ))}
+            </select>
+          </label>
+          <div className="vault-modal-checks full">
+            <label className="proxy-choice">
+              <input
+                type="checkbox"
+                checked={autoMatchIncludeUnchecked}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoMatchIncludeUnchecked(next);
+                  void runAutoMatchPreview({ includeUnchecked: next });
+                }}
+              />
+              {t("Include unchecked proxies as fallback")}
+            </label>
+            <label className="proxy-choice">
+              <input
+                type="checkbox"
+                checked={autoMatchAlignGeo}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoMatchAlignGeo(next);
+                  void runAutoMatchPreview({ alignGeo: next });
+                }}
+              />
+              {t("Align timezone & language to proxy exit region")}
+            </label>
+          </div>
+
+          {autoMatchBusy === "preview" && !autoMatchPreview ? (
+            <p className="tools-hint full" role="status">{t("Calculating optimal 1:1 zero-correlation pairs…")}</p>
+          ) : autoMatchPreview ? (
+            <div className="full">
+              <div className="tools-stats">
+                <div><strong>{autoMatchPreview.pairs.length}</strong><span>{t("Ready 1:1 pairs")}</span></div>
+                <div><strong>{autoMatchPreview.unmatchedProfilesCount}</strong><span>{t("Unmatched environments")}</span></div>
+                <div><strong>{autoMatchPreview.remainingFreeProxiesCount}</strong><span>{t("Remaining free proxies")}</span></div>
+              </div>
+              {autoMatchPreview.pairs.length === 0 ? (
+                <p className="tools-hint" style={{ marginTop: "10px" }}>
+                  {t("No eligible 1:1 pairs found. Ensure you have stopped environments without a proxy and unbound healthy proxies.")}
+                </p>
+              ) : (
+                <div className="vault-import-scroll" style={{ marginTop: "10px" }}>
+                  <table className="vault-import-preview-table vault-automatch-table">
+                    <thead>
+                      <tr>
+                        <th>{t("Environment")}</th>
+                        <th>{t("Assigned proxy")}</th>
+                        <th>{t("Exit region")}</th>
+                        <th>{t("Latency")}</th>
+                        <th>{t("Suggested timezone")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {autoMatchPreview.pairs.map((pair) => (
+                        <tr key={`${pair.profileId}-${pair.proxyId}`}>
+                          <td>
+                            <strong>{pair.profileName}</strong>
+                            {pair.platform && <small className="vault-pair-sub">{pair.platform}</small>}
+                          </td>
+                          <td className="tools-mono">← {pair.proxyLabel}</td>
+                          <td>{pair.exitCountry || "—"}</td>
+                          <td className="tools-mono">{pair.latencyMs !== null ? `${pair.latencyMs} ms` : "—"}</td>
+                          <td className="tools-mono">{pair.suggestedTimezone || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </ModalDialog>
+
+      {/* Dedupe Modal */}
+      <ModalDialog
+        open={dedupeOpen}
+        onClose={() => { if (!dedupeBusy) setDedupeOpen(false); }}
+        title={t("Clean duplicate proxies")}
+        size="md"
+        busy={!!dedupeBusy}
+        footer={
+          <>
+            <button type="button" className="btn ghost" disabled={!!dedupeBusy} onClick={() => setDedupeOpen(false)}>
+              {t("Cancel")}
+            </button>
+            <button
+              type="button"
+              className="btn danger"
+              disabled={!!dedupeBusy || !dedupePreview || dedupePreview.removableIds.length === 0}
+              onClick={() => void applyDedupe()}
+            >
+              {dedupeBusy === "apply"
+                ? t("Removing…")
+                : t("Remove {count} duplicates", { count: dedupePreview?.removableIds.length ?? 0 })}
+            </button>
+          </>
+        }
+      >
+        <div className="vault-modal-grid">
+          {dedupeError && <div className="tools-alert full" role="alert">{dedupeError}</div>}
+          <p className="tools-hint full">
+            {t("Bound proxies and the highest-quality primary record in each duplicate group are always preserved. Only redundant unbound copies are removed.")}
+          </p>
+          {dedupeBusy === "preview" && !dedupePreview ? (
+            <p className="tools-hint full" role="status">{t("Scanning vault for duplicate proxies…")}</p>
+          ) : dedupePreview ? (
+            <div className="full">
+              <div className="tools-stats">
+                <div><strong>{dedupePreview.duplicateGroups}</strong><span>{t("Duplicate groups")}</span></div>
+                <div><strong>{dedupePreview.removableIds.length}</strong><span>{t("Removable unbound copies")}</span></div>
+              </div>
+              {dedupePreview.removableIds.length === 0 ? (
+                <p className="tools-hint" style={{ marginTop: "10px" }}>
+                  {t("No redundant unbound duplicate proxies found.")}
+                </p>
+              ) : (
+                <div className="vault-import-scroll" style={{ marginTop: "10px" }}>
+                  <ul className="vault-dedupe-list">
+                    {dedupePreview.removableIds.map((id) => {
+                      const entry = entryById.get(id);
+                      return (
+                        <li key={id}>
+                          <strong>{entry ? (entry.name || formatHostPort(entry)) : id}</strong>
+                          <span className="tools-mono">{entry ? formatVaultEndpoint(entry) : id}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </ModalDialog>
+
+      {/* Export Modal */}
+      <ModalDialog
+        open={exportOpen}
+        onClose={() => { if (!exportBusy) setExportOpen(false); }}
+        title={t("Export vault proxies")}
+        size="lg"
+        busy={exportBusy}
+        footer={
+          <>
+            <button type="button" className="btn ghost" disabled={exportBusy} onClick={() => setExportOpen(false)}>
+              {t("Close")}
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={exportBusy || (exportFormat !== "redacted" && !exportCredsConfirmed)}
+              onClick={() => void runExport()}
+            >
+              {exportBusy ? t("Exporting…") : t("Generate export")}
+            </button>
+          </>
+        }
+      >
+        <div className="vault-modal-grid">
+          {exportError && <div className="tools-alert full" role="alert">{exportError}</div>}
+          <label className="fld">
+            <span>{t("Export scope")}</span>
+            <select
+              value={exportScope}
+              onChange={(e) => {
+                setExportScope(e.target.value as "all" | "selected" | "group");
+                setExportResult(null);
+              }}
+            >
+              <option value="all">{t("All vault proxies ({count})", { count: entries.length })}</option>
+              {selectedIds.size > 0 && (
+                <option value="selected">{t("Selected proxies ({count})", { count: selectedIds.size })}</option>
+              )}
+              <option value="group">{t("Filter by proxy group")}</option>
+            </select>
+          </label>
+          <label className="fld">
+            <span>{t("Export format")}</span>
+            <select
+              value={exportFormat}
+              onChange={(e) => {
+                const next = e.target.value as ProxyVaultExportFormat;
+                setExportFormat(next);
+                setExportCredsConfirmed(false);
+                setExportResult(null);
+                setExportCopied(false);
+              }}
+            >
+              <option value="redacted">{t("Redacted endpoints (type://host:port)")}</option>
+              <option value="uri">{t("Full proxy URI (includes credentials)")}</option>
+              <option value="csv">{t("Full CSV backup (includes credentials)")}</option>
+            </select>
+          </label>
+
+          {exportScope === "group" && (
+            <label className="fld full">
+              <span>{t("Proxy group")}</span>
+              <select
+                value={exportGroup}
+                onChange={(e) => { setExportGroup(e.target.value); setExportResult(null); }}
+              >
+                <option value="">{t("All proxy groups")}</option>
+                <option value="__ungrouped__">{t("Ungrouped")}</option>
+                {groups.map((grp) => (
+                  <option key={grp} value={grp}>{grp}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {exportFormat !== "redacted" && (
+            <div className="vault-risk-confirm-box high full" role="alert">
+              <strong>{t("Security notice: Plaintext credentials will be exported")}</strong>
+              <p style={{ margin: 0 }}>
+                {t("This format exposes proxy usernames, passwords, and (for CSV) dynamic IP refresh URLs. Store the output securely and never share it in untrusted channels.")}
+              </p>
+              <label className="proxy-choice">
+                <input
+                  type="checkbox"
+                  checked={exportCredsConfirmed}
+                  onChange={(e) => setExportCredsConfirmed(e.target.checked)}
+                />
+                {t("I confirm exporting plaintext proxy credentials")}
+              </label>
+            </div>
+          )}
+
+          {exportResult && (
+            <div className="full vault-export-output">
+              <div className="vault-export-output-head">
+                <span>
+                  {t("Exported {count} proxies ({filename})", {
+                    count: exportResult.count,
+                    filename: exportResult.filename,
+                  })}
+                </span>
+                <div className="proxy-actions">
+                  <button type="button" className="btn xs" onClick={() => void copyExportContent()}>
+                    <Icon name="copy" className="sm" />
+                    {exportCopied ? t("Copied") : t("Copy")}
+                  </button>
+                  <button type="button" className="btn xs primary" onClick={downloadExportFile}>
+                    <Icon name="export" className="sm" />
+                    {t("Download")}
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={7}
+                readOnly
+                spellCheck={false}
+                value={exportResult.content}
+                aria-label={t("Exported proxy content")}
+              />
             </div>
           )}
         </div>

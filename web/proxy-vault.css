@@ -24,7 +24,222 @@
   box-shadow: var(--sh-xs);
 }
 
-/* Unified 4-Column Telemetry Metric Ribbon */
+/* Proxy Fleet Intelligence Ribbon — Isolation Score Bar + 5 Interactive KPI Filter Cards */
+.vault-intel-ribbon {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--sh-xs);
+  min-width: 0;
+}
+
+.vault-intel-score-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  min-width: 0;
+}
+
+.vault-intel-score-main {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vault-intel-score-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vault-intel-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.vault-intel-score-num {
+  font-size: 20px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.vault-intel-score-num small {
+  margin-left: 2px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--faint);
+}
+
+.vault-intel-score-num.tone-good { color: var(--success-ink); }
+.vault-intel-score-num.tone-warn { color: var(--warn-ink); }
+.vault-intel-score-num.tone-danger { color: var(--danger-ink); }
+
+.vault-intel-score-bar {
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  overflow: hidden;
+  border: 1px solid var(--line-soft, var(--line));
+}
+
+.vault-intel-score-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms var(--ease, ease);
+}
+
+.vault-intel-score-bar > span.tone-good {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--success) 75%, #22c55e), var(--success));
+}
+.vault-intel-score-bar > span.tone-warn {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--warn) 78%, #f59e0b), var(--warn));
+}
+.vault-intel-score-bar > span.tone-danger {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--danger) 78%, #ef4444), var(--danger));
+}
+
+.vault-intel-score-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.vault-intel-pending-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.vault-intel-pending-pill:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.vault-intel-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.vault-intel-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.vault-intel-kpi:hover {
+  transform: translateY(-1px);
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+
+.vault-intel-kpi[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.vault-intel-kpi.tone-good[aria-pressed="true"] {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--success) 18%, transparent);
+}
+
+.vault-intel-kpi.tone-danger[aria-pressed="true"] {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.vault-intel-kpi.tone-warn[aria-pressed="true"] {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 18%, transparent);
+}
+
+.vault-intel-kpi-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.vault-intel-kpi-num {
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.vault-intel-kpi.tone-good .vault-intel-kpi-num { color: var(--success-ink); }
+.vault-intel-kpi.tone-accent .vault-intel-kpi-num { color: var(--accent-ink); }
+.vault-intel-kpi.tone-danger .vault-intel-kpi-num { color: var(--danger-ink); }
+.vault-intel-kpi.tone-warn .vault-intel-kpi-num { color: var(--warn-ink); }
+
+.vault-intel-kpi-sub {
+  color: var(--faint);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+:root[data-theme="dark"] .vault-intel-kpi {
+  background: color-mix(in srgb, var(--surface-sunken) 78%, transparent);
+}
+
+:root[data-theme="dark"] .vault-intel-kpi:hover {
+  background: var(--surface-hover);
+}
+
+/* Unified 4-Column Telemetry Metric Ribbon (legacy fallback) */
 .vault-summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -307,6 +522,83 @@
   padding: 0;
   font-size: 14px;
   line-height: 1;
+}
+
+.vault-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vault-smart-btn {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.vault-smart-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+
+.vault-modal-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.vault-pair-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 450;
+}
+
+.vault-dedupe-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vault-dedupe-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  font-size: 12px;
+}
+
+.vault-dedupe-list li:last-child {
+  border-bottom: 0;
+}
+
+.vault-export-output {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-export-output-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.vault-export-output textarea {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  resize: vertical;
+  min-width: 0;
 }
 
 .vault-visible-count {
@@ -913,6 +1205,9 @@
 }
 
 @media (max-width: 960px) {
+  .vault-intel-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .vault-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -922,6 +1217,12 @@
 }
 
 @media (max-width: 640px) {
+  .vault-intel-ribbon {
+    padding: 11px 12px;
+  }
+  .vault-intel-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .vault-toolbar {
     padding: 9px 10px;
   }
@@ -932,14 +1233,18 @@
 
 :root[data-desktop-motion="off"] .vault-group-nav button,
 :root[data-desktop-motion="off"] .vault-risk-pills button,
-:root[data-desktop-motion="off"] .vault-health-bar > span {
+:root[data-desktop-motion="off"] .vault-health-bar > span,
+:root[data-desktop-motion="off"] .vault-intel-score-bar > span,
+:root[data-desktop-motion="off"] .vault-intel-kpi {
   transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .vault-group-nav button,
   .vault-risk-pills button,
-  .vault-health-bar > span {
+  .vault-health-bar > span,
+  .vault-intel-score-bar > span,
+  .vault-intel-kpi {
     transition: none;
   }
 }
