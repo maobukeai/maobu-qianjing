@@ -4,6 +4,7 @@ import type { ProfileStore } from "../store.ts";
 import type { CookieRecord, Profile } from "../types.ts";
 import { importInbox, importBuffers, ProfileImportError } from "../inbox.ts";
 import { buildNewProfile, type NewProfileInput } from "../create.ts";
+import { createBatchProfiles, type BatchCreateProfilesInput } from "../batch-profile-factory.ts";
 import { attachTimezones, lookupExitLocation } from "../geoip.ts";
 import { localeForCountry, localeForTimezone } from "../profile-locale.ts";
 import {
@@ -219,6 +220,22 @@ export async function handleProfilesUiRoutes(
       return Response.json({ ok: true, id: profile.id });
     } catch (e) {
       return Response.json({ ok: false, error: msg(e) }, { status: 400 });
+    }
+  }
+
+  if (pathname === "/ui/api/profiles/batch-create" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    try {
+      const input = (await readOptionalJsonObject(req)) as unknown as BatchCreateProfilesInput;
+      const result = createBatchProfiles(store, input, {
+        onCreated: (created) => {
+          if (created.length > 0) launcher.prefetchFirefoxFontPacks?.(created);
+        },
+      });
+      return noStoreJson(result);
+    } catch (e) {
+      return noStoreJson({ ok: false, error: msg(e) }, 400);
     }
   }
 

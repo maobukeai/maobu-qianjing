@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { addProfileCookies, createProfile, extractSessionTokenInput, fetchAppMode, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, previewFingerprintBlueprint, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile, type PersonaBlueprint } from "./api.ts";
+import { addProfileCookies, batchCreateProfiles, createProfile, extractSessionTokenInput, fetchAppMode, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, previewBatchCreateProfiles, previewFingerprintBlueprint, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile, type BatchCreatePreviewRow, type PersonaBlueprint, type UiProfile } from "./api.ts";
 import { deleteProfiles } from "./api.ts";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; setStandaloneSessionToken(null); });
@@ -517,4 +517,110 @@ test("createProfile omits empty optional persona fields and forwards explicit va
     archetype: "win-workstation-rtx",
     proxy: null,
   });
+});
+
+test("previewBatchCreateProfiles and batchCreateProfiles send dryRun flags and validate responses", async () => {
+  const sampleRow: BatchCreatePreviewRow = {
+    index: 1,
+    name: "Env-01",
+    engine: "chromium",
+    archetype: "win-workstation-rtx",
+    platformOs: "windows",
+    screen: "2560x1440",
+    cores: 16,
+    seedHex: "A4F2C819",
+    dnaColors: ["#2563EB", "#7C3AED", "#DB2777", "#EA580C", "#059669", "#0891B2"],
+    timezone: "Asia/Tokyo",
+    locale: "ja-JP",
+    proxySummary: "JP-01 (socks5://203.0.113.10:1080)",
+    proxyExitCountry: "JP",
+    risk: "none",
+  };
+  const summary = {
+    total: 1,
+    uniqueSeeds: 1,
+    assignedProxies: 1,
+    unassignedProxies: 0,
+    sharedRiskCount: 0,
+  };
+
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    requests.push({ path: String(input), body });
+    return Response.json(
+      body.dryRun
+        ? { ok: true, dryRun: true, summary, rows: [sampleRow] }
+        : { ok: true, dryRun: false, createdIds: ["p_batch_01"], summary, rows: [sampleRow] },
+    );
+  }) as unknown as typeof fetch;
+
+  const preview = await previewBatchCreateProfiles({
+    count: 1,
+    namePattern: "Env-{index}",
+    proxyBindMode: "vault-1to1",
+    proxyVaultGroup: "Tier1",
+  });
+  expect(preview.dryRun).toBe(true);
+  expect(preview.rows).toEqual([sampleRow]);
+  expect(requests[0]).toEqual({
+    path: "/ui/api/profiles/batch-create",
+    body: {
+      count: 1,
+      dryRun: true,
+      namePattern: "Env-{index}",
+      proxyBindMode: "vault-1to1",
+      proxyVaultGroup: "Tier1",
+    },
+  });
+
+  const committed = await batchCreateProfiles({
+    count: 1,
+    engine: "firefox",
+    chromiumRuntime: "aliasmode",
+    tags: ["vip"],
+  });
+  expect(committed.dryRun).toBe(false);
+  expect(committed.createdIds).toEqual(["p_batch_01"]);
+  // chromiumRuntime is omitted for firefox profiles
+  expect(requests[1]!.body).toEqual({
+    count: 1,
+    dryRun: false,
+    engine: "firefox",
+    tags: ["vip"],
+  });
+
+  // Incomplete response rejected
+  globalThis.fetch = (async () =>
+    Response.json({ ok: true, dryRun: false, summary, rows: [sampleRow] })) as unknown as typeof fetch;
+  await expect(batchCreateProfiles({ count: 1 })).rejects.toThrow("incomplete batch creation response");
+
+  // Server error surfaced cleanly
+  globalThis.fetch = (async () =>
+    Response.json({ ok: false, error: "count must be an integer between 1 and 100" }, { status: 400 })) as unknown as typeof fetch;
+  await expect(previewBatchCreateProfiles({ count: 999 })).rejects.toThrow("count must be an integer between 1 and 100");
+
+  // UiProfile keeps seedHex / platformOs / locale optional for backwards compatibility
+  const minimalProfile: UiProfile = {
+    id: "p1",
+    name: "Minimal",
+    engine: "chromium",
+    group: "",
+    platform: "",
+    tags: [],
+    proxy: null,
+    timezone: "UTC",
+    cookieCount: 0,
+    seeded: false,
+    screen: "1920x1080",
+    has2fa: false,
+    running: false,
+  };
+  const enrichedProfile: UiProfile = {
+    ...minimalProfile,
+    seedHex: "A4F2C819",
+    platformOs: "windows",
+    locale: "en-US",
+  };
+  expect(enrichedProfile.seedHex).toBe("A4F2C819");
 });

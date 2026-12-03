@@ -31,6 +31,12 @@ export interface UiProfile {
     cookieCount: number;
     seeded: boolean;
     screen: string;
+    /** Optional 8-char uppercase fingerprint seed hex for DNA badge rendering. */
+    seedHex?: string;
+    /** Optional fingerprint OS persona ("windows" | "macos" | "linux"). */
+    platformOs?: string;
+    /** Optional BCP-47 locale tag (e.g. "en-US", "ja-JP"). */
+    locale?: string;
     mobilePersona?: boolean;
     has2fa: boolean;
 
@@ -906,6 +912,178 @@ export async function createProfile(input: NewProfileInput): Promise<any> {
         body: JSON.stringify(payload),
     });
     return apiJson(r, "/ui/api/profiles");
+}
+
+export type BatchArchetypeMode =
+    | "diverse-desktop"
+    | "diverse-windows"
+    | "diverse-mac"
+    | PersonaArchetypeId;
+
+export type BatchProxyBindMode = "none" | "vault-1to1" | "vault-round-robin";
+
+export type BatchCreateRowRisk =
+    | "none"
+    | "shared_proxy"
+    | "same_platform_shared"
+    | "unassigned";
+
+export interface BatchCreateProfilesInput {
+    count: number;
+    namePattern?: string;
+    startNumber?: number;
+    engine?: "chromium" | "firefox";
+    chromiumRuntime?: "aliasmode" | "cloakbrowser";
+    archetypeMode?: BatchArchetypeMode;
+    group?: string;
+    platform?: string;
+    tags?: string[];
+    timezone?: string;
+    locale?: string;
+    proxyBindMode?: BatchProxyBindMode;
+    proxyVaultGroup?: string;
+    proxyVaultIds?: string[];
+    alignGeoFromVault?: boolean;
+    dryRun?: boolean;
+}
+
+export interface BatchCreatePreviewRow {
+    index: number;
+    name: string;
+    engine: "chromium" | "firefox";
+    archetype: PersonaArchetypeId;
+    platformOs: "windows" | "macos" | "linux";
+    screen: string;
+    cores: number;
+    seedHex: string;
+    dnaColors: string[];
+    timezone: string;
+    locale: string;
+    proxySummary: string | null;
+    proxyExitCountry: string | null;
+    risk: BatchCreateRowRisk;
+}
+
+export interface BatchCreateSummary {
+    total: number;
+    uniqueSeeds: number;
+    assignedProxies: number;
+    unassignedProxies: number;
+    sharedRiskCount: number;
+}
+
+export interface BatchCreateProfilesResponse {
+    ok: true;
+    dryRun: boolean;
+    createdIds?: string[];
+    summary: BatchCreateSummary;
+    rows: BatchCreatePreviewRow[];
+}
+
+const BATCH_ROW_RISKS = new Set<BatchCreateRowRisk>([
+    "none",
+    "shared_proxy",
+    "same_platform_shared",
+    "unassigned",
+]);
+
+function isValidBatchCreateRow(value: unknown): value is BatchCreatePreviewRow {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const row = value as Record<string, unknown>;
+    if (!Number.isSafeInteger(row.index) || (row.index as number) < 1) return false;
+    if (typeof row.name !== "string") return false;
+    if (row.engine !== "chromium" && row.engine !== "firefox") return false;
+    if (!PERSONA_ARCHETYPE_IDS.has(row.archetype as PersonaArchetypeId)) return false;
+    if (row.platformOs !== "windows" && row.platformOs !== "macos" && row.platformOs !== "linux") return false;
+    if (typeof row.screen !== "string" || !Number.isFinite(row.cores)) return false;
+    if (typeof row.seedHex !== "string" || !row.seedHex.trim()) return false;
+    if (!Array.isArray(row.dnaColors) || row.dnaColors.length < 6 || !row.dnaColors.every((c) => typeof c === "string")) return false;
+    if (typeof row.timezone !== "string" || typeof row.locale !== "string") return false;
+    if (row.proxySummary !== null && typeof row.proxySummary !== "string") return false;
+    if (row.proxyExitCountry !== null && typeof row.proxyExitCountry !== "string") return false;
+    return BATCH_ROW_RISKS.has(row.risk as BatchCreateRowRisk);
+}
+
+function isValidBatchCreateSummary(value: unknown): value is BatchCreateSummary {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const s = value as Record<string, unknown>;
+    return (
+        Number.isSafeInteger(s.total) && (s.total as number) >= 0 &&
+        Number.isSafeInteger(s.uniqueSeeds) && (s.uniqueSeeds as number) >= 0 &&
+        Number.isSafeInteger(s.assignedProxies) && (s.assignedProxies as number) >= 0 &&
+        Number.isSafeInteger(s.unassignedProxies) && (s.unassignedProxies as number) >= 0 &&
+        Number.isSafeInteger(s.sharedRiskCount) && (s.sharedRiskCount as number) >= 0
+    );
+}
+
+function buildBatchCreatePayload(input: BatchCreateProfilesInput, dryRun: boolean): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+        count: input.count,
+        dryRun,
+    };
+    if (hasNonEmptyOptionalField(input.namePattern)) payload.namePattern = input.namePattern!.trim();
+    if (input.startNumber !== undefined) payload.startNumber = input.startNumber;
+    if (input.engine) payload.engine = input.engine;
+    if (input.engine !== "firefox" && input.chromiumRuntime) payload.chromiumRuntime = input.chromiumRuntime;
+    if (input.archetypeMode) payload.archetypeMode = input.archetypeMode;
+    if (hasNonEmptyOptionalField(input.group)) payload.group = input.group!.trim();
+    if (hasNonEmptyOptionalField(input.platform)) payload.platform = input.platform!.trim();
+    if (Array.isArray(input.tags) && input.tags.length > 0) payload.tags = input.tags;
+    if (hasNonEmptyOptionalField(input.timezone)) payload.timezone = input.timezone!.trim();
+    if (hasNonEmptyOptionalField(input.locale)) payload.locale = input.locale!.trim();
+    if (input.proxyBindMode) payload.proxyBindMode = input.proxyBindMode;
+    if (hasNonEmptyOptionalField(input.proxyVaultGroup)) payload.proxyVaultGroup = input.proxyVaultGroup!.trim();
+    if (Array.isArray(input.proxyVaultIds) && input.proxyVaultIds.length > 0) payload.proxyVaultIds = input.proxyVaultIds;
+    if (input.alignGeoFromVault !== undefined) payload.alignGeoFromVault = input.alignGeoFromVault;
+    return payload;
+}
+
+async function callBatchCreateProfiles(
+    input: BatchCreateProfilesInput,
+    dryRun: boolean,
+    signal?: AbortSignal,
+): Promise<BatchCreateProfilesResponse> {
+    const path = "/ui/api/profiles/batch-create";
+    const response = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildBatchCreatePayload(input, dryRun)),
+        ...(signal ? { signal } : {}),
+    });
+    const body = await apiJson(response, path);
+    if (!response.ok || body?.ok !== true) {
+        throw new Error(typeof body?.error === "string" && body.error ? body.error : "Batch profile creation failed.");
+    }
+    if (
+        body.dryRun !== dryRun ||
+        !isValidBatchCreateSummary(body.summary) ||
+        !Array.isArray(body.rows) ||
+        !body.rows.every(isValidBatchCreateRow) ||
+        (!dryRun && (!Array.isArray(body.createdIds) || !body.createdIds.every((id: unknown) => typeof id === "string")))
+    ) {
+        throw new Error("The local server returned an incomplete batch creation response.");
+    }
+    return {
+        ok: true,
+        dryRun: body.dryRun,
+        ...(dryRun ? {} : { createdIds: body.createdIds as string[] }),
+        summary: body.summary,
+        rows: body.rows,
+    };
+}
+
+export async function previewBatchCreateProfiles(
+    input: BatchCreateProfilesInput,
+    signal?: AbortSignal,
+): Promise<BatchCreateProfilesResponse> {
+    return callBatchCreateProfiles(input, true, signal);
+}
+
+export async function batchCreateProfiles(
+    input: BatchCreateProfilesInput,
+    signal?: AbortSignal,
+): Promise<BatchCreateProfilesResponse> {
+    return callBatchCreateProfiles(input, false, signal);
 }
 export async function fetchDiagnose(): Promise<DiagnoseReport | null> {
     const path = "/ui/api/diagnose/latest";
