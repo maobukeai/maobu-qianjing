@@ -5,7 +5,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { I18nProvider } from "./i18n.tsx";
 import type { SystemDiagnosticReport } from "./diagnostics-api.ts";
-import { DiagnosticsBox } from "./diagnostics-box.tsx";
+import { DiagnosticsBox, formatRedactedDiagnosticMarkdown } from "./diagnostics-box.tsx";
 
 function makeSampleReport(): SystemDiagnosticReport {
   return {
@@ -245,5 +245,79 @@ describe("DiagnosticsBox", () => {
     await click("Export redacted JSON");
     expect(h.container.textContent).toContain("maobu-diagnostics.json");
     expect(exported).toEqual(["report-1", "report-2"]);
+  });
+
+  test("copies a redacted Markdown summary with hardware probe metadata and shows confirmation", async () => {
+    const report = makeSampleReport();
+    report.checks[0] = {
+      ...report.checks[0]!,
+      summary: "Windows 11 24H2 · WebView2 130.0.2849.68 · Backdrop mica · 16 logical CPUs · 2 monitors",
+      details: {
+        osName: "Windows 11",
+        logicalCpus: 16,
+        backdropKind: "mica",
+        monitorCount: 2,
+        desktopProbe: {
+          osName: "Windows 11",
+          osVersion: "24H2",
+          webview2Version: "130.0.2849.68",
+          logicalCpus: 16,
+          backdropKind: "mica",
+          monitorCount: 2,
+        },
+      },
+    };
+
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://127.0.0.1");
+      if (url.pathname === "/ui/api/shell-language") return Response.json({ language: "en-US" });
+      if (url.pathname === "/ui/api/diagnostics/run") {
+        return Response.json({ ok: true, report, reportId: "copy-report" });
+      }
+      return Response.json({ ok: false }, { status: 404 });
+    }) as typeof fetch;
+
+    const h = await createHarness(fakeFetch);
+    dispose = h.cleanup;
+
+    let copiedText = "";
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          copiedText = value;
+        },
+      },
+    });
+
+    await act(async () => {
+      h.root.render(<I18nProvider><DiagnosticsBox /></I18nProvider>);
+    });
+    await h.flush();
+
+    // Copy redacted summary button is hidden before a report is generated.
+    expect(h.container.textContent).not.toContain("Copy redacted summary");
+
+    const runBtn = Array.from(h.container.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("Run diagnostics"))!;
+    await act(async () => { runBtn.click(); });
+    await h.flush();
+
+    const copyBtn = Array.from(h.container.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("Copy redacted summary"));
+    expect(copyBtn).toBeDefined();
+    await act(async () => { copyBtn!.click(); });
+    await h.flush();
+
+    expect(h.container.textContent).toContain("Copied redacted summary");
+    expect(copiedText).toBe(formatRedactedDiagnosticMarkdown(report));
+    expect(copiedText).toContain("# Maobu Browser — Redacted System Diagnostics");
+    expect(copiedText).toContain("v0.20.0");
+    expect(copiedText).toContain("Windows 11 24H2");
+    expect(copiedText).toContain("WebView2 130.0.2849.68");
+    expect(copiedText).toContain("Backdrop mica");
+    expect(copiedText).toContain("16 logical CPUs");
+    expect(copiedText).toContain("2 monitors");
+    expect(copiedText).toContain("| WebView2 & Operating System | PASS | 2 ms |");
+    expect(copiedText).toContain("| Disk Space & Workspace Storage | WARN | 6 ms |");
+    expect(copiedText).toContain("- **Disk Space & Workspace Storage**: Clean up old backups.");
   });
 });

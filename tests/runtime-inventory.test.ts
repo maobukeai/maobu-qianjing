@@ -1,15 +1,26 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { defaultChromiumRuntime, managedChromiumLocation } from "../src/aliasmode-chromium.ts";
+import { handleFeatureSettingsRequest } from "../src/feature-settings.ts";
 import { firefoxBuildForHost, firefoxInstallDirectoryPrefix } from "../src/firefox-install.ts";
 import { FIREFOX_MANAGED_RECORD, firefoxManagedDirectory } from "../src/firefox-managed.ts";
 import { Launcher } from "../src/launcher.ts";
-import { getBrowserRuntimeInventory, inspectBrowserRuntimeInventory, removeBrowserRuntimeCache, type BrowserRuntimeInventory, type RuntimeInventoryDeployment } from "../src/runtime-inventory.ts";
+import { trackRuntimeDownload } from "../src/runtime-download.ts";
+import {
+  getBrowserRuntimeInventory,
+  inspectBrowserRuntimeInventory,
+  removeBrowserRuntimeCache,
+  verifyBrowserRuntimeCache,
+  type BrowserRuntimeInventory,
+  type RuntimeInventoryDeployment,
+} from "../src/runtime-inventory.ts";
 import type { ProfileStore } from "../src/store.ts";
 import { serveDashboard } from "../src/web.ts";
 
-const fixtureParent = resolve(import.meta.dir, "..", "node_modules/.cache/runtime-inventory-tests");
+const fixtureParent = join(realpathSync(tmpdir()), "maobu-runtime-inventory-tests");
 const fixtures: string[] = [];
 function fixture() {
   mkdirSync(fixtureParent, { recursive: true });
@@ -269,4 +280,166 @@ test("POST /ui/api/settings/runtimes/remove validates requests, blocks running l
     expect(body.inventory.runtimes[2]?.cache).toBe("missing");
     expect(existsSync(firefox.executable)).toBe(false);
   } finally { server.stop(true); }
+});
+
+test("verifyBrowserRuntimeCache distinguishes verified vs corrupted hashes with symlink/UNC guards and no path/hash leaks", async () => {
+  const home = fixture();
+  const root = join(home, "workspace-secret-root", "runtimes");
+  const source = deployment(root);
+  const chromiumExe = putChromium(root, "aliasmode");
+  putChromium(root, "cloakbrowser");
+  const firefox = firefoxFixture(root);
+
+  const syntheticChromiumHash = createHash("sha256").update("synthetic, deliberately unverified bytes").digest("hex");
+  const syntheticFirefoxHash = createHash("sha256").update("synthetic Firefox bytes").digest("hex");
+
+  // Without hash overrides, synthetic bytes mismatch pinned hashes -> corrupted.
+  const tampered = await verifyBrowserRuntimeCache(source);
+  expect(tampered.checked).toBe(true);
+  expect(states(tampered)).toEqual(["corrupted", "corrupted", "corrupted"]);
+  expect(JSON.stringify(tampered)).not.toContain("workspace-secret-root");
+  expect(JSON.stringify(tampered)).not.toContain(syntheticChromiumHash);
+  expect(JSON.stringify(tampered)).not.toContain(firefox.build.executableSha256);
+
+  // Single-target verify hashes only the targeted runtime and keeps others stat-only.
+  const single = await verifyBrowserRuntimeCache(source, "aliasmode-chromium", {
+    expectedSha256ById: { "aliasmode-chromium": syntheticChromiumHash },
+  });
+  expect(states(single)).toEqual(["verified", "present-unverified", "present-unverified"]);
+  expect(single.runtimes[0]?.sizeBytes).toBeGreaterThan(0);
+
+  // Verify all with matching hashes for chromium + firefox and mismatch for cloakbrowser.
+  const mixed = await verifyBrowserRuntimeCache(source, undefined, {
+    expectedSha256ById: {
+      "aliasmode-chromium": syntheticChromiumHash,
+      "aliasmode-firefox": syntheticFirefoxHash,
+    },
+  });
+  expect(states(mixed)).toEqual(["verified", "corrupted", "verified"]);
+
+  // UNC roots are skipped safely without touching the network.
+  const network = await verifyBrowserRuntimeCache(deployment("\\\\not-a-local-host.invalid\\private-share\\runtimes"));
+  expect(states(network)).toEqual(["not-checked", "not-checked", "not-checked"]);
+  expect(JSON.stringify(network)).not.toContain("private-share");
+
+  // Symlinked/junctioned runtime directory fails closed as unreadable.
+  const linkedParent = join(home, "linked-verify-parent");
+  symlinkSync(root, linkedParent, process.platform === "win32" ? "junction" : "dir");
+  expect(states(await verifyBrowserRuntimeCache(deployment(linkedParent)))).toEqual(["unreadable", "unreadable", "unreadable"]);
+
+  // Fast stat-only inspect still returns present-unverified without reading executable bytes.
+  expect(existsSync(chromiumExe)).toBe(true);
+  expect(states(await inspectBrowserRuntimeInventory(source))).toEqual(["present-unverified", "present-unverified", "present-unverified"]);
+});
+
+test("POST /ui/api/settings/runtimes/verify enforces guards, validates input, and verifies caches", async () => {
+  const root = join(fixture(), "workspace-verify", "runtimes");
+  const source = deployment(root);
+  putChromium(root, "aliasmode");
+  const server = serveDashboard({ port: 0, store: fakeStore, launcher: fakeLauncher, runtimeInventory: source, log: () => {} });
+  const origin = `http://127.0.0.1:${server.port}`;
+  const settingsHeader = { "X-Maobu-Settings": "1", Origin: origin, "Content-Type": "application/json" };
+  try {
+    expect((await fetch(`${origin}/ui/api/settings/runtimes/verify`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status).toBe(403);
+    expect((await fetch(`${origin}/ui/api/settings/runtimes/verify`, { method: "GET", headers: settingsHeader })).status).toBe(405);
+    expect((await fetch(`${origin}/ui/api/settings/runtimes/verify?foo=1`, { method: "POST", headers: settingsHeader, body: "{}" })).status).toBe(400);
+    expect((await fetch(`${origin}/ui/api/settings/runtimes/verify`, { method: "POST", headers: settingsHeader, body: JSON.stringify({ id: "bad-id" }) })).status).toBe(400);
+    expect((await fetch(`${origin}/ui/api/settings/runtimes/verify`, { method: "POST", headers: settingsHeader, body: JSON.stringify({ id: "aliasmode-chromium", extra: true }) })).status).toBe(400);
+
+    const res = await fetch(`${origin}/ui/api/settings/runtimes/verify`, {
+      method: "POST", headers: settingsHeader, body: JSON.stringify({ id: "aliasmode-chromium" }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const raw = await res.text();
+    const parsed = JSON.parse(raw) as { ok: boolean; inventory: BrowserRuntimeInventory };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.inventory.checked).toBe(true);
+    expect(states(parsed.inventory)).toEqual(["corrupted", "missing", "missing"]);
+    expect(raw).not.toContain("workspace-verify");
+    expect(raw).not.toContain("chrome.exe");
+
+    const allRes = await fetch(`${origin}/ui/api/settings/runtimes/verify`, {
+      method: "POST", headers: settingsHeader, body: "{}",
+    });
+    expect(allRes.status).toBe(200);
+    const allParsed = await allRes.json() as { ok: boolean; inventory: BrowserRuntimeInventory };
+    expect(states(allParsed.inventory)).toEqual(["corrupted", "missing", "missing"]);
+  } finally { server.stop(true); }
+});
+
+test("POST /ui/api/settings/runtimes/install validates requests, blocks conflicts, and starts async download cleanly", async () => {
+  const root = join(fixture(), "workspace-install", "runtimes");
+  const source = deployment(root);
+  const makeRequest = (body: unknown, suffix = "", method = "POST") => new Request(`http://127.0.0.1:50401/ui/api/settings/runtimes/install${suffix}`, {
+    method,
+    headers: {
+      Origin: "http://127.0.0.1:50401",
+      "X-Maobu-Settings": "1",
+      ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
+  });
+
+  // Rejects bad method, query params, extra fields, unsupported host, and non-managed source.
+  expect((await handleFeatureSettingsRequest(makeRequest({}, "", "GET"), fakeStore, { runtimeInventory: source }))?.status).toBe(405);
+  expect((await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium" }, "?extra=1"), fakeStore, { runtimeInventory: source }))?.status).toBe(400);
+  expect((await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium", extra: true }), fakeStore, { runtimeInventory: source }))?.status).toBe(400);
+  expect((await handleFeatureSettingsRequest(makeRequest({ id: "unknown" }), fakeStore, { runtimeInventory: source }))?.status).toBe(400);
+  expect((await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium" }), fakeStore, {
+    runtimeInventory: deployment(root, "win32", "arm64"),
+  }))?.status).toBe(400);
+  expect((await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-firefox" }), fakeStore, {
+    runtimeInventory: { ...source, firefoxSource: "configured" },
+  }))?.status).toBe(409);
+
+  // Rejects with 409 when the same runtime family already has an active download.
+  await trackRuntimeDownload("firefox", join(root, ".firefox-active.part"), 1000, async () => {
+    const busyRes = await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-firefox" }), fakeStore, {
+      runtimeInventory: source,
+      installRuntime: async () => { throw new Error("Should not start while active download exists"); },
+    });
+    expect(busyRes?.status).toBe(409);
+  });
+
+  // Starts async install and blocks duplicate concurrent request until it settles.
+  let resolveInstall!: () => void;
+  const startedIds: string[] = [];
+  const firstRes = await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium" }), fakeStore, {
+    runtimeInventory: source,
+    installRuntime: async (_dep, id) => {
+      startedIds.push(id);
+      await new Promise<void>(resolvePromise => { resolveInstall = resolvePromise; });
+    },
+  });
+  expect(firstRes?.status).toBe(202);
+  expect(firstRes?.headers.get("cache-control")).toBe("no-store");
+  const firstBody = await firstRes!.json() as { ok: boolean; started: boolean; id: string; downloads: unknown[] };
+  expect(firstBody).toEqual({ ok: true, started: true, id: "aliasmode-chromium", downloads: [] });
+
+  const duplicateRes = await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium" }), fakeStore, {
+    runtimeInventory: source,
+    installRuntime: async () => {},
+  });
+  expect(duplicateRes?.status).toBe(409);
+
+  await Bun.sleep(10);
+  expect(startedIds).toEqual(["aliasmode-chromium"]);
+  resolveInstall();
+  await Bun.sleep(10);
+
+  // Handles async install rejection cleanly without unhandled promise rejection, then releases the slot.
+  const failRes = await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium" }), fakeStore, {
+    runtimeInventory: source,
+    installRuntime: async () => { throw new Error("simulated network failure at C:\\Users\\Secret\\file"); },
+  });
+  expect(failRes?.status).toBe(202);
+  await Bun.sleep(15);
+
+  const retryRes = await handleFeatureSettingsRequest(makeRequest({ id: "aliasmode-chromium" }), fakeStore, {
+    runtimeInventory: source,
+    installRuntime: async () => {},
+  });
+  expect(retryRes?.status).toBe(202);
+  await Bun.sleep(10);
 });
