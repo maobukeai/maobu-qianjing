@@ -261,6 +261,203 @@
   color: var(--success-ink);
   background: var(--success-soft);
 }
+/* Compact Device DNA Identity Strip */
+.profile-details-dna-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 3%, var(--surface));
+  min-width: 0;
+}
+.profile-details-dna-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.profile-details-dna-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 0;
+}
+.profile-details-dna-title .icon { width: 13px; height: 13px; color: var(--accent-ink); flex: 0 0 auto; }
+.profile-details-dna-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.profile-details-dna-hash {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.profile-details-dna-bar {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 7px;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+}
+.profile-details-dna-bar > span {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.profile-details-dna-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.profile-details-dna-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-pill);
+  background: var(--surface-sunken);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.profile-details-dna-chip .icon { width: 11px; height: 11px; flex: 0 0 auto; }
+.profile-details-dna-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* On-demand live 2FA TOTP Authenticator */
+.profile-details-totp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+}
+.profile-details-totp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.profile-details-totp-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 0;
+}
+.profile-details-totp-title .icon { width: 13px; height: 13px; color: var(--accent-ink); flex: 0 0 auto; }
+.profile-details-totp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
+}
+.profile-details-totp-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.profile-details-totp-code {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.profile-details-totp-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.profile-details-totp-copy.is-copied {
+  color: var(--success-ink);
+  border-color: var(--success-line);
+  background: var(--success-soft);
+}
+.profile-details-totp-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.profile-details-totp-track {
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: var(--r-pill);
+  background: var(--surface-sunken);
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+}
+.profile-details-totp-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  transition: width 280ms linear;
+}
+.profile-details-totp-meter.is-expiring .profile-details-totp-fill {
+  background: var(--warn);
+}
+.profile-details-totp-remaining {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.profile-details-totp-meter.is-expiring .profile-details-totp-remaining {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+.profile-details-totp-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.profile-details-totp-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-details-totp-fill { transition: none; }
+}
 .profile-details-section { padding: 13px 0; border-bottom: 1px solid var(--line-soft); }
 .profile-details-section h3 { margin: 0 0 12px; color: var(--ink); font-size: var(--t-sm); font-weight: 600; }
 .profile-details-section dl { display: grid; gap: 11px; margin: 0; }

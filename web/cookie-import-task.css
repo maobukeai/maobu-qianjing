@@ -55,6 +55,72 @@
 .cookie-import-format input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .cookie-import-single { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .cookie-import-fields textarea { width: 100%; resize: vertical; min-height: 105px; max-height: min(280px, 45dvh); font: var(--t-xs)/1.55 var(--mono); }
+.cookie-import-preflight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.cookie-import-preflight.is-ok {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+.cookie-import-preflight.has-expired {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.cookie-import-preflight.is-warn {
+  border-color: var(--line-strong);
+  background: var(--surface-sunken);
+  color: var(--muted);
+}
+.cookie-import-preflight-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cookie-import-preflight-hint .icon { width: 13px; height: 13px; flex: 0 0 auto; }
+.cookie-import-preflight-stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.cookie-import-preflight-stat {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 500;
+}
+.cookie-import-preflight-stat.is-valid {
+  font-weight: 600;
+}
+.cookie-import-preflight-stat.is-expired {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+.cookie-import-preflight-clean {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-line);
+  background: var(--surface);
+}
+.cookie-import-preflight-clean:hover {
+  background: var(--surface-hover);
+}
 .cookie-import-dialog form > .cookie-import-alert { margin-inline: 0; }
 .cookie-import-form-notes { display: grid; gap: 4px; margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--t-xs); line-height: 1.55; overflow-wrap: anywhere; }
 .cookie-import-form-notes p { margin: 0; }
