@@ -1,6 +1,6 @@
 {
   "catalogSchemaVersion": 1,
-  "aliasModeVersion": "3.1.1",
+  "aliasModeVersion": "3.2.0",
   "status": "source",
   "sourceRef": "source",
   "playwrightMcpVersion": "0.0.56",

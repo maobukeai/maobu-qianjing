@@ -28,7 +28,7 @@
 
 </div>
 
-当前源码与官方签名发行版为 [`v3.1.1`](https://github.com/maobukeai/maobu-qianjing/releases/latest)，提供 Windows x64 安装包（NSIS）与内置 Ed25519 信任根的签名自动更新。打开即可在本机离线管理多开浏览器环境，无需注册账号，所有配置、Cookie、会话、脚本与备份均留存在本地设备，参见 [发布签名说明](docs/release-signing.md) 与 [开发迭代记录](docs/iterations/2026-11-09-eight-hour.md)。
+当前源码与官方签名发行版为 [`v3.2.0`](https://github.com/maobukeai/maobu-qianjing/releases/latest)，提供 Windows x64 安装包（NSIS）与内置 Ed25519 信任根的签名自动更新。打开即可在本机离线管理多开浏览器环境，无需注册账号，所有配置、Cookie、会话、脚本与备份均留存在本地设备，参见 [发布签名说明](docs/release-signing.md) 与 [开发迭代记录](docs/iterations/2026-11-09-eight-hour.md)。
 
 ## 界面预览
 
@@ -81,7 +81,7 @@
 
 ### 4. 本地 AI 工作台与 RPA 自动化
 - **多模型连接与隐私守护**：原生支持本机 **Ollama**，以及 **OpenAI 兼容 API**、**Anthropic**、**Gemini** 等远端服务；内置 Markdown 代码高亮、斜杠快捷指令、输入框内联模型切换器与默认模型记忆，API 密钥仅保留在内存会话中。默认仅发送用户对话，可选开启「包含匿名工作区概览」（仅计数）或「受控行动提案」（模型生成的环境操作必须经人工预览确认，绝不自动运行或泄露凭据）。详细配置见 [AI 工作台使用说明](docs/local-ai.md)。
-- **本地脚本库与 RPA Studio**：支持 JavaScript / Python 自动化脚本管理、可视化动作录制、4 套离线模板、在线源码编辑、FIFO 串行队列执行以及异常截图回执（Node / Python 依赖均按需准备）。
+- **本地脚本库与 RPA Studio**：支持 JavaScript / Python 自动化脚本管理、可视化动作录制、7 套离线模板、在线源码编辑、FIFO 串行队列执行以及异常截图回执（Node / Python 依赖均按需准备）。
 
 ### 5. 安全保护、多工作区与便携迁移
 - **应用锁与脱敏诊断**：支持本地应用主密码锁锁定桌面工作台；支持创建多个完全隔离的数据工作区并自定义图标；内置 6 项一键只读系统诊断并支持导出脱敏报告（JSON / ZIP）。
@@ -96,7 +96,7 @@
 ## 快速上手
 
 ### 方式一：直接下载安装包（推荐）
-1. 前往 [GitHub Releases](https://github.com/maobukeai/maobu-qianjing/releases/latest) 下载最新签名版安装包 **`MaobuBrowser_3.1.1_x64-setup.exe`** 并完成安装。
+1. 前往 [GitHub Releases](https://github.com/maobukeai/maobu-qianjing/releases/latest) 下载最新签名版安装包 **`MaobuBrowser_3.2.0_x64-setup.exe`** 并完成安装。
 2. 首次打开后，可在左上角 **个人工作区** 切换或新建工作区，在 **代理管理** 导入代理或在 **设置 → 网络与代理** 扫描本地桌面代理端口。
 3. 点击右上角 **+ 新建环境** 创建测试环境，首次点击 **启动** 时将自动按需下载并校验 `Chromium 155` 内核。
 4. 启动后可在本地零流量启动页直观查看指纹对齐状态，或通过 **设置 → 应用更新** 一键检查并安全安装后续签名更新。
