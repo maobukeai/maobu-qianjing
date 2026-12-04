@@ -502,8 +502,7 @@ export const ProfileRosterRow = React.memo(function ProfileRosterRow({
                 {openLabel(p)}
               </button>
             )}
-            <ProfileActionMenu
-              label={t("Actions for {profile}", { profile: p.name })}
+            <ProfileActionMenu label={t("Actions for {profile}", { profile: p.name })}
               icon={<Icon name="more" className="sm" />}
               onOpenWithUrl={handlers.openWithUrl ? () => handlers.openWithUrl!(p) : undefined}
               onOpenCookieVault={handlers.openCookieVault ? () => handlers.openCookieVault!(p) : undefined}
