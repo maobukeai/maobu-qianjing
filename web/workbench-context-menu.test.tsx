@@ -223,4 +223,99 @@ describe("WorkbenchContextMenu interactions", () => {
       await dom.cleanup();
     }
   });
+
+  test("renders optional Open with URL… and Cookie vault & export entries only when callbacks are provided and preserves keyboard navigation", async () => {
+    const dom = await createWebDomHarness();
+    const events: string[] = [];
+    let setMenuState!: (next: WorkbenchContextMenuState | null) => void;
+    let setPropCallbacks!: (next: { onOpenWithUrl?: () => void; onOpenCookieVault?: () => void }) => void;
+
+    function Harness() {
+      const [menu, setMenu] = useState<WorkbenchContextMenuState | null>({
+        x: 90,
+        y: 110,
+        header: "#1 · Alpha",
+        items: [
+          { kind: "item", id: "row-start", label: "Start", tone: "primary", onSelect: () => events.push("start") },
+          { kind: "separator", id: "row-sep-danger" },
+          { kind: "item", id: "row-delete", label: "Delete environment", tone: "danger", onSelect: () => events.push("delete") },
+        ],
+      });
+      const [callbacks, setCallbacks] = useState<{ onOpenWithUrl?: () => void; onOpenCookieVault?: () => void }>({});
+      setMenuState = setMenu;
+      setPropCallbacks = setCallbacks;
+      return (
+        <I18nProvider>
+          <WorkbenchContextMenu
+            state={menu}
+            onClose={() => setMenu(null)}
+            onOpenWithUrl={callbacks.onOpenWithUrl}
+            onOpenCookieVault={callbacks.onOpenCookieVault}
+          />
+        </I18nProvider>
+      );
+    }
+
+    try {
+      dom.window.happyDOM.setViewport({ width: 1280, height: 800 });
+      await dom.render(<Harness />);
+      const menuEl = () => dom.window.document.querySelector<HappyElement>('.workbench-context-menu[role="menu"]');
+      const menuLabels = () =>
+        [...(menuEl()?.querySelectorAll<HappyButton>('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
+
+      // Absent callbacks -> not rendered
+      expect(menuLabels()).toEqual(["Start", "Delete environment"]);
+
+      // Provide both via props -> inserted cleanly before trailing danger item
+      await act(async () => {
+        setPropCallbacks({
+          onOpenWithUrl: () => events.push("prop-url"),
+          onOpenCookieVault: () => events.push("prop-vault"),
+        });
+      });
+      expect(menuLabels()).toEqual(["Start", "Open with URL…", "Cookie vault & export", "Delete environment"]);
+
+      // ArrowDown cycles smoothly through Start -> Open with URL… -> Cookie vault & export
+      const items = [...menuEl()!.querySelectorAll<HappyButton>('[role="menuitem"]')];
+      await act(async () => {
+        menuEl()!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }) as never);
+      });
+      expect(dom.window.document.activeElement).toBe(items[0] as never);
+      await act(async () => {
+        menuEl()!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }) as never);
+      });
+      expect(dom.window.document.activeElement).toBe(items[1] as never);
+      await act(async () => {
+        items[1]!.click();
+      });
+      expect(events).toEqual(["prop-url"]);
+      expect(menuEl()).toBeNull();
+
+      // Provide via state (multi-select scenario: only onOpenWithUrl + cookie vault)
+      await act(async () => {
+        setPropCallbacks({});
+        setMenuState({
+          x: 120,
+          y: 140,
+          header: "3 selected",
+          items: [
+            { kind: "item", id: "bulk-start", label: "Start selected", tone: "primary", onSelect: () => events.push("bulk-start") },
+          ],
+          onOpenWithUrl: () => events.push("state-url"),
+          onOpenCookieVault: () => events.push("state-vault"),
+        });
+      });
+      expect(menuLabels()).toEqual(["Start selected", "Open with URL…", "Cookie vault & export"]);
+      const vaultBtn = [...menuEl()!.querySelectorAll<HappyButton>('[role="menuitem"]')].find(
+        (b) => b.textContent?.trim() === "Cookie vault & export",
+      )!;
+      await act(async () => {
+        vaultBtn.click();
+      });
+      expect(events).toEqual(["prop-url", "state-vault"]);
+      expect(menuEl()).toBeNull();
+    } finally {
+      await dom.cleanup();
+    }
+  });
 });

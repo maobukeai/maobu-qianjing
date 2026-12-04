@@ -36,6 +36,12 @@ function mountDock(initialProps: ActionDockProps, motionMode: "full" | "reduced"
   const dom = new Window({ url: "http://127.0.0.1/" });
   dom.localStorage.setItem("aliasmode.shell.language", "en-US");
   dom.document.documentElement.dataset.desktopMotion = motionMode;
+  const htmlProto = dom.HTMLElement.prototype as unknown as {
+    attachEvent?: () => void;
+    detachEvent?: () => void;
+  };
+  if (typeof htmlProto.attachEvent !== "function") htmlProto.attachEvent = () => {};
+  if (typeof htmlProto.detachEvent !== "function") htmlProto.detachEvent = () => {};
   dom.matchMedia = (() => ({
     matches: motionMode === "reduced",
     media: "(prefers-reduced-motion: reduce)",
@@ -58,6 +64,7 @@ function mountDock(initialProps: ActionDockProps, motionMode: "full" | "reduced"
   setGlobal("Node", dom.Node);
   setGlobal("Event", dom.Event);
   setGlobal("MouseEvent", dom.MouseEvent);
+  setGlobal("KeyboardEvent", dom.KeyboardEvent);
   setGlobal("requestAnimationFrame", dom.requestAnimationFrame.bind(dom));
   setGlobal("cancelAnimationFrame", dom.cancelAnimationFrame.bind(dom));
   setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -253,5 +260,63 @@ describe("ActionDock", () => {
     mounted.rerender(makeProps({ selectedCount: 0 }));
     expect(mounted.container.querySelector(".desktop-motion-presence")).toBeNull();
     expect(mounted.container.querySelector(".selcount")).toBeNull();
+  });
+
+  test("renders Launch URL… beside Start/Stop only when onOpenBatchUrl is provided and respects actionsDisabled", () => {
+    const withoutUrl = renderToStaticMarkup(
+      <I18nProvider>
+        <ActionDock {...makeProps({ selectedCount: 2 })} />
+      </I18nProvider>,
+    );
+    expect(withoutUrl).not.toContain("Launch URL…");
+    expect(withoutUrl).toContain('aria-label="Bulk actions"');
+
+    const events: string[] = [];
+    const mounted = mountDock(
+      makeProps({
+        selectedCount: 3,
+        onOpenBatchUrl: () => events.push("batch-url"),
+      }),
+    );
+    cleanup = mounted.restore;
+
+    const region = mounted.container.querySelector('[role="region"][aria-label="Bulk actions"]');
+    expect(region).toBeTruthy();
+
+    const directButtons = [...mounted.container.querySelectorAll<HTMLButtonElement>(".toolbar.active > button")];
+    const urlBtn = directButtons.find((btn) => btn.textContent?.trim() === "Launch URL…");
+    expect(urlBtn).toBeTruthy();
+    expect(urlBtn!.disabled).toBe(false);
+    expect(urlBtn!.dataset.tip).toBe("Open selected browsers with target URLs");
+
+    act(() => {
+      urlBtn!.click();
+    });
+    expect(events).toEqual(["batch-url"]);
+
+    mounted.rerender(
+      makeProps({
+        selectedCount: 3,
+        busy: true,
+        onOpenBatchUrl: () => events.push("batch-url"),
+      }),
+    );
+    const busyUrlBtn = [...mounted.container.querySelectorAll<HTMLButtonElement>(".toolbar.active > button")].find(
+      (btn) => btn.textContent?.trim() === "Launch URL…",
+    )!;
+    expect(busyUrlBtn.disabled).toBe(true);
+
+    mounted.rerender(
+      makeProps({
+        selectedCount: 3,
+        blockedMessage: "Workspace backup in progress",
+        onOpenBatchUrl: () => events.push("batch-url"),
+      }),
+    );
+    const blockedUrlBtn = [...mounted.container.querySelectorAll<HTMLButtonElement>(".toolbar.active > button")].find(
+      (btn) => btn.textContent?.trim() === "Launch URL…",
+    )!;
+    expect(blockedUrlBtn.disabled).toBe(true);
+    expect(blockedUrlBtn.dataset.tip).toBe("Workspace backup in progress");
   });
 });

@@ -19,6 +19,7 @@ export interface ActionDockProps {
   onClear: () => void;
   onStart: () => void;
   onStop: () => void;
+  onOpenBatchUrl?: () => void;
   children?: ReactNode;
   moreOpen?: boolean;
   onMoreOpenChange?: (open: boolean) => void;
@@ -44,6 +45,7 @@ export function ActionDock({
   onClear,
   onStart,
   onStop,
+  onOpenBatchUrl,
   children,
   moreOpen,
   onMoreOpenChange,
@@ -96,6 +98,7 @@ export function ActionDock({
   const actionsDisabled = !present || busy || deleting || !!blockedMessage;
   const startTip = blockedMessage ? t(blockedMessage) : t("Open selected browsers");
   const stopTip = blockedMessage ? t(blockedMessage) : t("Close selected browsers");
+  const launchUrlTip = blockedMessage ? t(blockedMessage) : t("Open selected browsers with target URLs");
 
   return (
     <MotionPresence present={present} kind="panel">
@@ -177,6 +180,18 @@ export function ActionDock({
                 <AppIcon name="power" className="sm" />
                 {t("Stop")}
               </button>
+              {onOpenBatchUrl && (
+                <button
+                  type="button"
+                  className="btn ghost action-dock-url-btn tip"
+                  data-tip={launchUrlTip}
+                  disabled={actionsDisabled}
+                  onClick={onOpenBatchUrl}
+                >
+                  <AppIcon name="globe" className="sm" />
+                  {t("Launch URL…")}
+                </button>
+              )}
               {hasSecondaryActions && (
                 <button
                   ref={trayToggle}
