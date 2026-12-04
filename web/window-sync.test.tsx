@@ -28,6 +28,13 @@ async function createDom() {
   const dom = new Window({ url: "http://127.0.0.1/" });
   dom.localStorage.setItem("aliasmode.shell.language", "en-US");
   dom.document.documentElement.dataset.desktopMotion = "reduced";
+  const htmlProto = dom.HTMLElement.prototype as unknown as Record<string, unknown>;
+  if (typeof htmlProto.attachEvent !== "function") {
+    htmlProto.attachEvent = () => {};
+  }
+  if (typeof htmlProto.detachEvent !== "function") {
+    htmlProto.detachEvent = () => {};
+  }
   const prev = new Map<string, PropertyDescriptor | undefined>();
   const setGlobal = (key: string, value: unknown) => {
     prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -45,6 +52,10 @@ async function createDom() {
   setGlobal("Node", dom.Node);
   setGlobal("Event", dom.Event);
   setGlobal("MouseEvent", dom.MouseEvent);
+  setGlobal("PointerEvent", dom.PointerEvent ?? dom.MouseEvent);
+  setGlobal("KeyboardEvent", dom.KeyboardEvent);
+  setGlobal("CustomEvent", dom.CustomEvent);
+  setGlobal("MutationObserver", dom.MutationObserver);
   setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
   const { createRoot } = await import("react-dom/client");
@@ -71,6 +82,16 @@ async function createDom() {
     }
   };
   return { dom, container, root, flush, cleanup };
+}
+
+function setInputValue(dom: Window, el: HTMLInputElement, value: string) {
+  el.focus();
+  const setter = Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")?.set;
+  if (setter) setter.call(el, value);
+  else el.value = value;
+  el.dispatchEvent(new dom.Event("input", { bubbles: true }) as unknown as Event);
+  el.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event);
+  el.dispatchEvent(new dom.KeyboardEvent("keyup", { bubbles: true }) as unknown as Event);
 }
 
 const SAMPLE_MONITORS: MonitorInfo[] = [
@@ -466,5 +487,277 @@ describe("Window layout & safe synchronizer UI", () => {
     expect(h.container.textContent).toContain("Slave windows (1 selected)");
     await act(async () => { clearSlaves.click(); });
     expect(h.container.textContent).toContain("Slave windows (0 selected)");
+  });
+
+  test("renders interactive monitor tile blueprint with real aspect ratio, pixel math, master/slave/empty slots, and live form updates", async () => {
+    const h = await createDom();
+    dispose = h.cleanup;
+
+    const mockBackend: WindowControlBackend = {
+      isAvailable: () => true,
+      listMonitors: async () => SAMPLE_MONITORS,
+      listManagedWindows: async () => SAMPLE_WINDOWS,
+      arrangeWindows: async () => ({ arranged: [], skipped: [] }),
+      runWindowAction: async () => ({ affected: [], missing: [] }),
+      fetchSyncStatus: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      startWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true, active: true }),
+      stopWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      pauseWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      updateSyncSlaves: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      injectSyncTexts: async () => ({ queuedProfiles: [], skippedProfiles: [] }),
+    };
+
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <WindowSyncPanel
+            open
+            onClose={() => {}}
+            profiles={[
+              { id: "p1", name: "Alpha Shop", running: true, customNo: "101" },
+              { id: "p2", name: "Beta Shop", running: true, customNo: "102" },
+            ]}
+            syncState={{ ...IDLE_SYNC_STATUS, supported: true }}
+            onSyncStateChange={() => {}}
+            backend={mockBackend}
+          />
+        </I18nProvider>,
+      );
+    });
+    await h.flush();
+
+    const bp = h.container.querySelector<HTMLElement>("[data-tile-blueprint]")!;
+    expect(bp).toBeTruthy();
+    // Primary monitor workArea is 2560x1400 @ 125%; default 2x2, gap 8, pad 8 -> 1268 x 688 px
+    expect(bp.dataset.monitorWidth).toBe("2560");
+    expect(bp.dataset.monitorHeight).toBe("1400");
+    expect(bp.dataset.monitorScale).toBe("125");
+    expect(bp.dataset.tileWidth).toBe("1268");
+    expect(bp.dataset.tileHeight).toBe("688");
+    expect(bp.querySelector("[data-blueprint-monitor-spec]")?.textContent).toContain("2560×1400 · 125%");
+    expect(bp.querySelector("[data-blueprint-tile-size]")?.textContent).toContain("1268 × 688 px");
+
+    const screen = bp.querySelector<HTMLElement>(".wsync-bp-screen")!;
+    expect(screen.style.aspectRatio).toBe("2560 / 1400");
+
+    // 4 slots total: 1 master, 1 slave, 2 empty
+    const cells = [...bp.querySelectorAll<HTMLElement>("[data-blueprint-cell]")];
+    expect(cells).toHaveLength(4);
+    expect(cells[0]!.dataset.cellRole).toBe("master");
+    expect(cells[0]!.textContent).toContain("★ Master");
+    expect(cells[0]!.textContent).toContain("Alpha Shop");
+    expect(cells[1]!.dataset.cellRole).toBe("slave");
+    expect(cells[1]!.textContent).toContain("#1");
+    expect(cells[1]!.textContent).toContain("Beta Shop");
+    expect(cells[2]!.dataset.cellRole).toBe("empty");
+    expect(cells[2]!.textContent).toContain("Empty");
+    expect(cells[3]!.dataset.cellRole).toBe("empty");
+
+    // Switch monitor to Display 2 (1920x1040 @ 100%)
+    const monitorBadges = [...h.container.querySelectorAll<HTMLButtonElement>(".wsync-monitor-badge")];
+    await act(async () => { monitorBadges[1]!.click(); });
+    await h.flush();
+    expect(bp.dataset.monitorWidth).toBe("1920");
+    expect(bp.dataset.monitorHeight).toBe("1040");
+    expect(bp.querySelector("[data-blueprint-monitor-spec]")?.textContent).toContain("1920×1040 · 100%");
+    expect(screen.style.aspectRatio).toBe("1920 / 1040");
+    // 1920 - 16 - 8 = 1896 -> 948; 1040 - 16 - 8 = 1016 -> 508
+    expect(bp.dataset.tileWidth).toBe("948");
+    expect(bp.dataset.tileHeight).toBe("508");
+
+    // Modify gapPx & paddingPx via form inputs (with focus + input/change/keyup)
+    const gapInput = [...h.container.querySelectorAll<HTMLLabelElement>("label.fld")]
+      .find((l) => l.textContent?.includes("Gap (px)"))!
+      .querySelector<HTMLInputElement>("input")!;
+    const padInput = [...h.container.querySelectorAll<HTMLLabelElement>("label.fld")]
+      .find((l) => l.textContent?.includes("Padding (px)"))!
+      .querySelector<HTMLInputElement>("input")!;
+
+    await act(async () => {
+      setInputValue(h.dom, gapInput, "20");
+      setInputValue(h.dom, padInput, "10");
+    });
+    await h.flush();
+    // 1920 - 20 - 20 = 1880 -> 940; 1040 - 20 - 20 = 1000 -> 500
+    expect(bp.dataset.tileWidth).toBe("940");
+    expect(bp.dataset.tileHeight).toBe("500");
+    expect(bp.querySelector("[data-blueprint-tile-size]")?.textContent).toContain("940 × 500 px");
+  });
+
+  test("visual grid preset pills update blueprint, highlight active match, persist prefs, and handle fallback monitor & overflow", async () => {
+    const h = await createDom();
+    dispose = h.cleanup;
+
+    const fourProfiles = [
+      { id: "p1", name: "Alpha Shop", running: true, customNo: "101" },
+      { id: "p2", name: "Beta Shop", running: true, customNo: "102" },
+      { id: "p3", name: "Gamma Extra Long Storefront", running: true, customNo: "103" },
+      { id: "p4", name: "Delta Shop", running: true, customNo: "104" },
+    ];
+
+    const emptyMonitorBackend: WindowControlBackend = {
+      isAvailable: () => true,
+      listMonitors: async () => [],
+      listManagedWindows: async () => [],
+      arrangeWindows: async () => ({ arranged: [], skipped: [] }),
+      runWindowAction: async () => ({ affected: [], missing: [] }),
+      fetchSyncStatus: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      startWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true, active: true }),
+      stopWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      pauseWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      updateSyncSlaves: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      injectSyncTexts: async () => ({ queuedProfiles: [], skippedProfiles: [] }),
+    };
+
+    await act(async () => {
+      h.root.render(
+        <I18nProvider>
+          <WindowSyncPanel
+            open
+            onClose={() => {}}
+            profiles={fourProfiles}
+            syncState={{ ...IDLE_SYNC_STATUS, supported: true }}
+            onSyncStateChange={() => {}}
+            backend={emptyMonitorBackend}
+          />
+        </I18nProvider>,
+      );
+    });
+    await h.flush();
+
+    const bp = h.container.querySelector<HTMLElement>("[data-tile-blueprint]")!;
+    // Falls back to 1920x1080 @ 100% when monitors list is empty
+    expect(bp.dataset.monitorWidth).toBe("1920");
+    expect(bp.dataset.monitorHeight).toBe("1080");
+    expect(bp.querySelector("[data-blueprint-monitor-spec]")?.textContent).toContain("1920×1080 · 100%");
+
+    const presetButtons = [...bp.querySelectorAll<HTMLButtonElement>("[data-grid-preset]")];
+    expect(presetButtons.map((b) => b.textContent?.trim())).toEqual([
+      "2×1 Split",
+      "2×2 Quad",
+      "3×2 Matrix",
+      "4×2 Wide",
+      "3×3 Wall",
+    ]);
+
+    // Default 2x2 hits "2×2 Quad"
+    const quadBtn = presetButtons.find((b) => b.dataset.gridPreset === "2x2")!;
+    expect(quadBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(quadBtn.classList.contains("is-active")).toBe(true);
+
+    // Click "3×2 Matrix" -> 6 cells, persists customCols=3 customRows=2
+    const matrixBtn = presetButtons.find((b) => b.dataset.gridPreset === "3x2")!;
+    await act(async () => { matrixBtn.click(); });
+    await h.flush();
+
+    expect(matrixBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(quadBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(bp.querySelectorAll("[data-blueprint-cell]")).toHaveLength(6);
+    expect(bp.dataset.cols).toBe("3");
+    expect(bp.dataset.rows).toBe("2");
+    expect(bp.textContent).toContain("4/6 slots");
+
+    let stored = JSON.parse(h.dom.localStorage.getItem(WINDOW_SYNC_PREFS_STORAGE_KEY) ?? "{}") as Record<string, unknown>;
+    expect(stored.customCols).toBe("3");
+    expect(stored.customRows).toBe("2");
+
+    // Click "2×1 Split" -> 2 slots for 4 running windows -> shows "+2 overflow"
+    const splitBtn = presetButtons.find((b) => b.dataset.gridPreset === "2x1")!;
+    await act(async () => { splitBtn.click(); });
+    await h.flush();
+
+    expect(splitBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(bp.querySelectorAll("[data-blueprint-cell]")).toHaveLength(2);
+    expect(bp.textContent).toContain("2/2 slots");
+    expect(bp.textContent).toContain("+2 overflow");
+
+    // Click "4×2 Wide" & "3×3 Wall"
+    const wideBtn = presetButtons.find((b) => b.dataset.gridPreset === "4x2")!;
+    await act(async () => { wideBtn.click(); });
+    await h.flush();
+    expect(bp.querySelectorAll("[data-blueprint-cell]")).toHaveLength(8);
+    expect(wideBtn.getAttribute("aria-pressed")).toBe("true");
+
+    const wallBtn = presetButtons.find((b) => b.dataset.gridPreset === "3x3")!;
+    await act(async () => { wallBtn.click(); });
+    await h.flush();
+    expect(bp.querySelectorAll("[data-blueprint-cell]")).toHaveLength(9);
+    expect(wallBtn.getAttribute("aria-pressed")).toBe("true");
+
+    stored = JSON.parse(h.dom.localStorage.getItem(WINDOW_SYNC_PREFS_STORAGE_KEY) ?? "{}") as Record<string, unknown>;
+    expect(stored.customCols).toBe("3");
+    expect(stored.customRows).toBe("3");
+  });
+
+  test("renders sync status breathing pill, master/slave role tags, and differentiated text preview card", async () => {
+    const h = await createDom();
+    dispose = h.cleanup;
+
+    const liveStatus: SyncStatusSnapshot = {
+      ...IDLE_SYNC_STATUS,
+      supported: true,
+      active: true,
+      masterProfileId: "p1",
+      slaveProfileIds: ["p2"],
+      forwardedEvents: 14,
+    };
+
+    const mockBackend: WindowControlBackend = {
+      isAvailable: () => true,
+      listMonitors: async () => SAMPLE_MONITORS,
+      listManagedWindows: async () => SAMPLE_WINDOWS,
+      arrangeWindows: async () => ({ arranged: [], skipped: [] }),
+      runWindowAction: async () => ({ affected: [], missing: [] }),
+      fetchSyncStatus: async () => liveStatus,
+      startWindowSync: async () => liveStatus,
+      stopWindowSync: async () => ({ ...IDLE_SYNC_STATUS, supported: true }),
+      pauseWindowSync: async (paused) => ({ ...liveStatus, paused, pausedByUser: paused }),
+      updateSyncSlaves: async () => liveStatus,
+      injectSyncTexts: async () => ({ queuedProfiles: [], skippedProfiles: [] }),
+    };
+
+    function LiveHarness() {
+      const [status, setStatus] = React.useState<SyncStatusSnapshot>(liveStatus);
+      return (
+        <WindowSyncPanel
+          open
+          onClose={() => {}}
+          profiles={[
+            { id: "p1", name: "Alpha Shop", running: true, customNo: "101" },
+            { id: "p2", name: "Beta Shop", running: true, customNo: "102" },
+          ]}
+          syncState={status}
+          onSyncStateChange={setStatus}
+          backend={mockBackend}
+        />
+      );
+    }
+
+    await act(async () => {
+      h.root.render(<I18nProvider><LiveHarness /></I18nProvider>);
+    });
+    await h.flush();
+
+    const statusPill = h.container.querySelector<HTMLElement>("[data-sync-status-pill]")!;
+    expect(statusPill).toBeTruthy();
+    expect(statusPill.classList.contains("is-live")).toBe(true);
+    expect(statusPill.querySelector(".sync-status-dot.is-live")).toBeTruthy();
+    expect(statusPill.textContent).toContain("Active · 14 events forwarded");
+
+    // Selected slave row & blueprint synced slave cell
+    const slaveRow = h.container.querySelector<HTMLElement>(".wsync-slave-item")!;
+    expect(slaveRow.classList.contains("is-selected")).toBe(true);
+    expect(slaveRow.querySelector(".wsync-role-tag.is-slave.is-active")?.textContent).toBe("#1");
+    expect(h.container.querySelector("[data-blueprint-cell='1']")?.classList.contains("is-synced")).toBe(true);
+
+    // Switch to template tab and verify preview card
+    const templateTab = [...h.container.querySelectorAll<HTMLButtonElement>(".wsync-mode-tabs button")].find(
+      (b) => b.textContent?.trim() === "Safe template",
+    )!;
+    await act(async () => { templateTab.click(); });
+    const previewCard = h.container.querySelector<HTMLElement>(".wsync-preview-card")!;
+    expect(previewCard).toBeTruthy();
+    expect(previewCard.textContent).toContain("Preview (2 windows)");
+    expect(previewCard.querySelector(".wsync-preview-list")?.textContent).toContain("Account-2 (Beta Shop)");
   });
 });

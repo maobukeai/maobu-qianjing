@@ -132,6 +132,31 @@ const DEFAULT_BACKEND: WindowControlBackend = {
 
 export const WINDOW_SYNC_PREFS_STORAGE_KEY = "maobu.windowSyncPrefs";
 
+const VISUAL_GRID_PRESETS = [
+  { id: "2x1", cols: 2, rows: 1, label: "2×1 Split" },
+  { id: "2x2", cols: 2, rows: 2, label: "2×2 Quad" },
+  { id: "3x2", cols: 3, rows: 2, label: "3×2 Matrix" },
+  { id: "4x2", cols: 4, rows: 2, label: "4×2 Wide" },
+  { id: "3x3", cols: 3, rows: 3, label: "3×3 Wall" },
+] as const;
+
+const DEFAULT_BLUEPRINT_MONITOR = {
+  width: 1920,
+  height: 1080,
+  scalePercent: 100,
+} as const;
+
+function clampInt(raw: string, min: number, max: number, fallback: number): number {
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
+function abbreviateWindowName(name: string, maxLen = 12): string {
+  const trimmed = name.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 export interface WindowSyncPrefs {
   monitorTarget: string;
   customCols: string;
@@ -569,10 +594,130 @@ export function WindowSyncPanel({
     }
   };
 
-  const clampNum = (raw: string, min: number, max: number, fallback: number) => {
-    const n = Number.parseInt(raw, 10);
-    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
-  };
+  const clampNum = clampInt;
+
+  const blueprint = useMemo(() => {
+    const cols = clampInt(customCols, 1, 12, 2);
+    const rows = clampInt(customRows, 1, 12, 2);
+    const gap = clampInt(gapPx, 0, 32, 8);
+    const padding = clampInt(paddingPx, 0, 64, 8);
+
+    let monitorLabel = t("Default display");
+    let workWidth: number = DEFAULT_BLUEPRINT_MONITOR.width;
+    let workHeight: number = DEFAULT_BLUEPRINT_MONITOR.height;
+    let scalePercent: number = DEFAULT_BLUEPRINT_MONITOR.scalePercent;
+
+    if (monitors.length > 0) {
+      if (monitorTarget === "all") {
+        const minLeft = Math.min(...monitors.map((m) => m.workArea.left));
+        const minTop = Math.min(...monitors.map((m) => m.workArea.top));
+        const maxRight = Math.max(...monitors.map((m) => m.workArea.right));
+        const maxBottom = Math.max(...monitors.map((m) => m.workArea.bottom));
+        const primary = monitors.find((m) => m.isPrimary) ?? monitors[0]!;
+        monitorLabel = t("All monitors ({count})", { count: monitors.length });
+        workWidth = Math.max(1, maxRight - minLeft);
+        workHeight = Math.max(1, maxBottom - minTop);
+        scalePercent = primary.scalePercent || DEFAULT_BLUEPRINT_MONITOR.scalePercent;
+      } else {
+        const matched =
+          monitors.find((m) => m.id === monitorTarget) ??
+          monitors.find((m) => m.isPrimary) ??
+          monitors[0]!;
+        const dim = rectDimensions(matched.workArea);
+        monitorLabel = matched.name;
+        workWidth = Math.max(1, dim.width || DEFAULT_BLUEPRINT_MONITOR.width);
+        workHeight = Math.max(1, dim.height || DEFAULT_BLUEPRINT_MONITOR.height);
+        scalePercent = matched.scalePercent || DEFAULT_BLUEPRINT_MONITOR.scalePercent;
+      }
+    }
+
+    const innerW = Math.max(1, workWidth - padding * 2 - gap * (cols - 1));
+    const innerH = Math.max(1, workHeight - padding * 2 - gap * (rows - 1));
+    const tileWidth = Math.max(1, Math.floor(innerW / cols));
+    const tileHeight = Math.max(1, Math.floor(innerH / rows));
+    const totalSlots = cols * rows;
+
+    const effectiveMasterId = masterId || runningCandidates[0]?.profileId || "";
+    const masterCandidate = runningCandidates.find((c) => c.profileId === effectiveMasterId);
+    const nonMasterCandidates = runningCandidates.filter((c) => c.profileId !== effectiveMasterId);
+    const orderedCandidates = masterCandidate
+      ? [masterCandidate, ...nonMasterCandidates]
+      : runningCandidates;
+
+    let slaveSeq = 0;
+    const slots = Array.from({ length: totalSlots }, (_, idx) => {
+      const win = orderedCandidates[idx];
+      if (!win) {
+        return {
+          index: idx,
+          role: "empty" as const,
+          window: null,
+          slaveIndex: 0,
+          isSyncedSlave: false,
+        };
+      }
+      if (win.profileId === effectiveMasterId) {
+        return {
+          index: idx,
+          role: "master" as const,
+          window: win,
+          slaveIndex: 0,
+          isSyncedSlave: false,
+        };
+      }
+      slaveSeq += 1;
+      return {
+        index: idx,
+        role: "slave" as const,
+        window: win,
+        slaveIndex: slaveSeq,
+        isSyncedSlave: slaveIds.has(win.profileId),
+      };
+    });
+
+    const assignedCount = Math.min(orderedCandidates.length, totalSlots);
+    const overflowCount = Math.max(0, orderedCandidates.length - totalSlots);
+    const density = totalSlots > 12 ? "dense" : totalSlots > 6 ? "compact" : "normal";
+    const rawAspect = workWidth / workHeight;
+    const aspectRatioCss =
+      rawAspect >= 0.75 && rawAspect <= 3.6
+        ? `${workWidth} / ${workHeight}`
+        : `${Math.min(3.6, Math.max(0.75, rawAspect)).toFixed(3)}`;
+    const scaledPadPx = padding === 0 ? 0 : Math.max(2, Math.min(14, Math.round((padding / workWidth) * 460)));
+    const scaledGapPx = gap === 0 ? 0 : Math.max(2, Math.min(10, Math.round((gap / workWidth) * 460)));
+
+    return {
+      cols,
+      rows,
+      gap,
+      padding,
+      monitorLabel,
+      workWidth,
+      workHeight,
+      scalePercent,
+      tileWidth,
+      tileHeight,
+      totalSlots,
+      assignedCount,
+      overflowCount,
+      density,
+      aspectRatioCss,
+      scaledPadPx,
+      scaledGapPx,
+      slots,
+    };
+  }, [customCols, customRows, gapPx, paddingPx, monitors, monitorTarget, masterId, runningCandidates, slaveIds, t]);
+
+  const syncIsPaused =
+    syncState.active && (syncState.paused || syncState.pausedByUser || syncState.pausedByFocus);
+  const syncStatusTone = !syncState.active ? "is-idle" : syncIsPaused ? "is-paused" : "is-live";
+  const syncStatusLabel = !syncState.active
+    ? t("Idle")
+    : syncState.pausedByUser
+      ? t("Sync paused")
+      : syncState.pausedByFocus
+        ? t("Paused (master unfocused)")
+        : t("Active · {count} events forwarded", { count: syncState.forwardedEvents });
 
   return (
     <MotionPresence present={open} kind="panel" exitMs={155}>
@@ -690,6 +835,139 @@ export function WindowSyncPanel({
                   })}
                 </div>
               )}
+
+              {/* Interactive Monitor Tile Blueprint Canvas */}
+              <div
+                className="wsync-blueprint-card"
+                role="region"
+                aria-label={t("Screen layout blueprint")}
+                data-tile-blueprint
+                data-cols={blueprint.cols}
+                data-rows={blueprint.rows}
+                data-tile-width={blueprint.tileWidth}
+                data-tile-height={blueprint.tileHeight}
+                data-monitor-width={blueprint.workWidth}
+                data-monitor-height={blueprint.workHeight}
+                data-monitor-scale={blueprint.scalePercent}
+              >
+                <div className="wsync-bp-header">
+                  <div className="wsync-bp-title-group">
+                    <span className="wsync-bp-monitor-name">{blueprint.monitorLabel}</span>
+                    <span className="wsync-bp-tile-metric" data-blueprint-tile-size>
+                      {t("{width} × {height} px", {
+                        width: blueprint.tileWidth,
+                        height: blueprint.tileHeight,
+                      })}
+                    </span>
+                  </div>
+                  <span className="wsync-bp-monitor-pill" data-blueprint-monitor-spec>
+                    {blueprint.workWidth}×{blueprint.workHeight} · {blueprint.scalePercent}%
+                  </span>
+                </div>
+
+                <div className="wsync-bp-stage">
+                  <div
+                    className="wsync-bp-screen"
+                    data-density={blueprint.density}
+                    style={{
+                      aspectRatio: blueprint.aspectRatioCss,
+                      padding: `${blueprint.scaledPadPx}px`,
+                      gap: `${blueprint.scaledGapPx}px`,
+                      gridTemplateColumns: `repeat(${blueprint.cols}, minmax(0, 1fr))`,
+                      gridTemplateRows: `repeat(${blueprint.rows}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {blueprint.slots.map((slot) => (
+                      <div
+                        key={slot.index}
+                        className={`wsync-bp-cell is-${slot.role}${slot.isSyncedSlave ? " is-synced" : ""}`}
+                        data-blueprint-cell={slot.index}
+                        data-cell-role={slot.role}
+                        title={
+                          slot.window
+                            ? `${slot.window.name} (${t("{width} × {height} px", { width: blueprint.tileWidth, height: blueprint.tileHeight })})`
+                            : t("Empty")
+                        }
+                      >
+                        {slot.role === "master" && slot.window ? (
+                          <>
+                            <span className="wsync-bp-badge is-master">{t("★ Master")}</span>
+                            <span className="wsync-bp-name">{abbreviateWindowName(slot.window.name)}</span>
+                            <span className="wsync-bp-dim">
+                              {t("{width} × {height} px", {
+                                width: blueprint.tileWidth,
+                                height: blueprint.tileHeight,
+                              })}
+                            </span>
+                          </>
+                        ) : slot.role === "slave" && slot.window ? (
+                          <>
+                            <span className="wsync-bp-badge is-slave">#{slot.slaveIndex}</span>
+                            <span className="wsync-bp-name">{abbreviateWindowName(slot.window.name)}</span>
+                            <span className="wsync-bp-dim">
+                              {t("{width} × {height} px", {
+                                width: blueprint.tileWidth,
+                                height: blueprint.tileHeight,
+                              })}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="wsync-bp-empty-label">{t("Empty")}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="wsync-bp-footer">
+                  <div className="wsync-bp-presets" role="group" aria-label={t("Visual grid presets")}>
+                    {VISUAL_GRID_PRESETS.map((preset) => {
+                      const isHit = blueprint.cols === preset.cols && blueprint.rows === preset.rows;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`wsync-bp-preset-pill${isHit ? " is-active" : ""}`}
+                          aria-pressed={isHit}
+                          data-grid-preset={preset.id}
+                          disabled={!desktopSupported || busy}
+                          onClick={() => {
+                            setCustomCols(String(preset.cols));
+                            setCustomRows(String(preset.rows));
+                          }}
+                        >
+                          <span
+                            className="wsync-bp-mini-grid"
+                            aria-hidden="true"
+                            style={{
+                              gridTemplateColumns: `repeat(${preset.cols}, 1fr)`,
+                              gridTemplateRows: `repeat(${preset.rows}, 1fr)`,
+                            }}
+                          >
+                            {Array.from({ length: preset.cols * preset.rows }, (_, i) => (
+                              <span key={i} className={i === 0 ? "is-lead" : undefined} />
+                            ))}
+                          </span>
+                          <span>{t(preset.label)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="wsync-bp-summary">
+                    <span>
+                      {t("{used}/{total} slots", {
+                        used: blueprint.assignedCount,
+                        total: blueprint.totalSlots,
+                      })}
+                    </span>
+                    {blueprint.overflowCount > 0 && (
+                      <span className="wsync-bp-overflow-pill">
+                        {t("+{count} overflow", { count: blueprint.overflowCount })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
 
               <div className="wsync-quick-presets" role="group" aria-label={t("Quick layout presets")}>
                 <button
@@ -987,18 +1265,23 @@ export function WindowSyncPanel({
             </section>
 
             {/* Section 2: Safe Window Synchronizer */}
-            <section className="wsync-section" aria-label={t("Safe window synchronizer")}>
+            <section
+              className={`wsync-section${syncState.active ? " is-sync-active" : ""}`}
+              aria-label={t("Safe window synchronizer")}
+            >
               <div className="wsync-section-head">
                 <h3>{t("Safe window synchronizer")}</h3>
-                <span>
-                  {syncState.active
-                    ? t("Active · {count} events forwarded", { count: syncState.forwardedEvents })
-                    : t("Idle")}
+                <span className={`wsync-status-pill ${syncStatusTone}`} data-sync-status-pill>
+                  <span className={`sync-status-dot ${syncStatusTone}`} aria-hidden="true" />
+                  <span>{syncStatusLabel}</span>
                 </span>
               </div>
 
               <label className="fld">
-                <span>{t("Master window")}</span>
+                <span className="wsync-label-row">
+                  <span>{t("Master window")}</span>
+                  {masterId && <span className="wsync-role-tag is-master">{t("★ Master")}</span>}
+                </span>
                 <select
                   aria-label={t("Master window")}
                   value={masterId}
@@ -1054,18 +1337,27 @@ export function WindowSyncPanel({
                       {t("No other running browser windows available as slaves.")}
                     </p>
                   ) : (
-                    slaveCandidates.map((win) => (
-                      <label key={win.profileId} className="wsync-slave-item">
-                        <input
-                          type="checkbox"
-                          checked={slaveIds.has(win.profileId)}
-                          disabled={!desktopSupported}
-                          onChange={() => toggleSlave(win.profileId)}
-                        />
-                        <span>{win.name}</span>
-                        <small>{win.engine}</small>
-                      </label>
-                    ))
+                    slaveCandidates.map((win, idx) => {
+                      const checked = slaveIds.has(win.profileId);
+                      return (
+                        <label
+                          key={win.profileId}
+                          className={`wsync-slave-item${checked ? " is-selected" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!desktopSupported}
+                            onChange={() => toggleSlave(win.profileId)}
+                          />
+                          <span className={`wsync-role-tag is-slave${checked ? " is-active" : ""}`}>
+                            #{idx + 1}
+                          </span>
+                          <span className="wsync-slave-name">{win.name}</span>
+                          <small className="wsync-engine-pill">{win.engine}</small>
+                        </label>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -1263,14 +1555,29 @@ export function WindowSyncPanel({
                     />
                   </label>
                   {injectionTargets.length > 0 && (
-                    <ul className="wsync-preview-list" aria-label={t("Template preview")}>
-                      {injectionTargets.slice(0, 6).map((win, idx) => (
-                        <li key={win.profileId}>
-                          <span>{win.name}</span>
-                          <code>{renderSafeTextTemplate(injectTemplate, win, idx + 1)}</code>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="wsync-preview-card">
+                      <div className="wsync-preview-card-head">
+                        <span>{t("Preview ({count} windows)", { count: injectionTargets.length })}</span>
+                      </div>
+                      <ul className="wsync-preview-list" aria-label={t("Template preview")}>
+                        {injectionTargets.slice(0, 6).map((win, idx) => {
+                          const isMasterTarget = win.profileId === masterId;
+                          return (
+                            <li key={win.profileId}>
+                              <span className="wsync-preview-target">
+                                <span
+                                  className={`wsync-role-tag ${isMasterTarget ? "is-master" : "is-slave is-active"}`}
+                                >
+                                  {isMasterTarget ? "★" : `#${idx + 1}`}
+                                </span>
+                                <span className="wsync-preview-name">{win.name}</span>
+                              </span>
+                              <code>{renderSafeTextTemplate(injectTemplate, win, idx + 1)}</code>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
                   )}
                 </>
               )}
