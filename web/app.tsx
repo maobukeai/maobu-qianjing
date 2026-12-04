@@ -72,6 +72,7 @@ import { ROSTER_DENSITY_KEY, RosterDensityControl, parseRosterDensity, type Rost
 import { RosterViews } from "./roster-views.tsx";
 import { RuntimeDownloadProgressView, areRuntimeDownloadsPaused, runtimeDownloadLabel } from "./runtime-download-progress.tsx";
 import { ScriptRunPanel, ScriptsPage } from "./scripts.tsx";
+import { BatchLaunchUrlModal, CookieVaultModal } from "./session-launcher-modals.tsx";
 import { regenerateProfileFingerprint, regenerateProfilesFingerprintBatch, type FingerprintReport, type RegenerateFingerprintResult } from "./settings-api.ts";
 import type { LocalProxyDraftCandidate } from "./settings-center.tsx";
 import { ShortcutHelp } from "./shortcut-help.tsx";
@@ -338,9 +339,11 @@ function App() {
     });
   };
   const [batchCreateOpen, setBatchCreateOpen] = useState(false);
+  const [cookieVaultProfile, setCookieVaultProfile] = useState<UiProfile | null>(null);
+  const [batchLaunchTargets, setBatchLaunchTargets] = useState<UiProfile[] | null>(null);
   const [packageExportOpen, setPackageExportOpen] = useState(false), [packageImportOpen, setPackageImportOpen] = useState(false), [packageImportFile, setPackageImportFile] = useState<File | null>(null);
   const openPackageImport = useCallback((file?: File | null) => { setPackageImportFile(file ?? null); setPackageImportOpen(true); }, []);
-  useEffect(() => { setLocatedProfileIds(null); setSelectedTags([]); setTagMode("any"); }, [currentWorkspaceId]);
+  useEffect(() => { setLocatedProfileIds(null); setSelectedTags([]); setTagMode("any"); setCookieVaultProfile(null); setBatchLaunchTargets(null); }, [currentWorkspaceId]);
   useMqProfileDrop((file) => { if (!readWorkbenchShortcutContext(document.activeElement).modalOpen) openPackageImport(file); }, appUnlocked);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "no", dir: 1 });
   const [hiddenCols, setHiddenCols] = useState<Set<ColumnKey>>(readHiddenColumns), [rosterScope, setRosterScope] = useState<RosterScope>("all");
@@ -508,6 +511,9 @@ function App() {
   const [bulkExt, setBulkExt] = useState(""), [showUpdate, setShowUpdate] = useState(false), [exportOpen, setExportOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null), [renameVal, setRenameVal] = useState(""), [addingGroup, setAddingGroup] = useState(false), [sidebarGroupName, setSidebarGroupName] = useState("");
   const { profilesById, runningCount, selectedMobileCount, selectedProfilesSupportChromeExtensions } = useProfileMetrics(profiles, selected);
+  const selectedProfiles = useMemo(() => profiles.filter((item) => selected.has(item.id)), [profiles, selected]);
+  const resolvedCookieVaultProfile = useMemo(() => (cookieVaultProfile ? profilesById.get(cookieVaultProfile.id) ?? cookieVaultProfile : null), [cookieVaultProfile, profilesById]);
+  const resolvedBatchLaunchTargets = useMemo(() => (batchLaunchTargets ? batchLaunchTargets.map((item) => profilesById.get(item.id) ?? item) : []), [batchLaunchTargets, profilesById]);
   const [resourceDrawerOpen, setResourceDrawerOpen] = useState(false), [windowSyncOpen, setWindowSyncOpen] = useState(false);
   const desktopPrefs = useDesktopWindowPrefs(
     windowChrome.enabled || hasDesktopTrayEventHost(),
@@ -548,7 +554,7 @@ function App() {
     onLoadRoster: load, onRefreshImportedProfiles: refreshImportedProfiles, onActionError: setActionErr, onFlash: flash, onOpenProfilesView: () => setView("profiles"), t,
   });
   const [externalUrlQueue, setExternalUrlQueue] = useState<Array<{ url: string; hostname: string }>>([]);
-  const reuseCanOpen = view === "profiles" && !createModal.showCreate && !batchCreateOpen && !editModal.editId && !importModal.showBulk && !showUpdate && !cookieTargets && !importModal.pendingView
+  const reuseCanOpen = view === "profiles" && !createModal.showCreate && !batchCreateOpen && !cookieVaultProfile && !batchLaunchTargets && !editModal.editId && !importModal.showBulk && !showUpdate && !cookieTargets && !importModal.pendingView
     && !movingFolder && !logs.state && !scriptRunOpen && !commandOpen && !shortcutHelpOpen && !tagsTarget && !showDiag && !resourceDrawerOpen && !windowSyncOpen && !packageExportOpen && !packageImportOpen && externalUrlQueue.length === 0;
   useSyncReuseCanOpen(createModal, reuseCanOpen);
 
@@ -1389,6 +1395,7 @@ function App() {
   const stableRowHandlers = useMemo<ProfileRosterRowHandlers>(() => ({
     openDetails: (...args) => rowHandlersRef.current!.openDetails(...args), openEdit: (...args) => rowHandlersRef.current!.openEdit(...args),
     openPendingCookies: (...args) => rowHandlersRef.current!.openPendingCookies(...args), openCookie: (...args) => rowHandlersRef.current!.openCookie(...args),
+    openCookieVault: (profile) => rowHandlersRef.current!.openCookieVault?.(profile), openWithUrl: (profile) => rowHandlersRef.current!.openWithUrl?.(profile),
     act: (...args) => rowHandlersRef.current!.act(...args), openInspection: (...args) => rowHandlersRef.current!.openInspection(...args),
     reuseProfileConfiguration: (...args) => rowHandlersRef.current!.reuseProfileConfiguration(...args), openProfileTags: (...args) => rowHandlersRef.current!.openProfileTags(...args),
     copy2fa: (...args) => rowHandlersRef.current!.copy2fa(...args), toggleFavorite: (...args) => rowHandlersRef.current!.toggleFavorite(...args),
@@ -1581,7 +1588,10 @@ function App() {
       detailsTrigger.current = trigger ?? null; focusDetailsOnOpen.current = true; setDetailsTarget({ id, workspaceId: currentWorkspaceId });
       if (detailsProfile?.id === id) { detailsHeading.current?.focus({ preventScroll: true }); focusDetailsOnOpen.current = false; }
     },
-    openEdit: editModal.openEdit, openPendingCookies: importModal.openPendingCookies, openCookie, act, openInspection,
+    openEdit: editModal.openEdit, openPendingCookies: importModal.openPendingCookies, openCookie,
+    openCookieVault: (profile) => setCookieVaultProfile(profile),
+    openWithUrl: (profile) => setBatchLaunchTargets([profile]),
+    act, openInspection,
     reuseProfileConfiguration: createModal.reuseProfileConfiguration, openProfileTags, copy2fa, toggleFavorite,
     changeProfileSelection, setLaunchFailure, openNetworkSettings: () => { setSettingsTab("network"); openSettings(); },
     openLogs: logs.open,
@@ -1635,6 +1645,8 @@ function App() {
           x: event.clientX,
           y: event.clientY,
           header: t("{count} selected", { count: selected.size.toLocaleString() }),
+          onOpenWithUrl: () => setBatchLaunchTargets(profiles.filter((item) => selected.has(item.id))),
+          openWithUrlDisabled: bulkBusy,
           items: [
             { kind: "item", id: "bulk-start", label: t("Start selected"), icon: "play", tone: "primary", disabled: bulkBusy, onSelect: openSelected },
             { kind: "item", id: "bulk-stop", label: t("Stop selected"), icon: "power", disabled: bulkBusy, onSelect: closeSelected },
@@ -1725,6 +1737,9 @@ function App() {
           x: event.clientX,
           y: event.clientY,
           header: `${no ? `#${no.value} · ` : ""}${profile.name}`,
+          onOpenWithUrl: () => setBatchLaunchTargets([profile]),
+          openWithUrlDisabled: isBusy || !!profile.mobilePersona,
+          onOpenCookieVault: () => setCookieVaultProfile(profile),
           items,
         });
         return;
@@ -1845,19 +1860,46 @@ function App() {
     { id: "resource-monitor", label: "Real-time resource monitor", keywords: ["资源", "内存", "监控", "休眠", "ram", "cpu", "metrics"], run: () => setResourceDrawerOpen(true) },
     { id: "fingerprint-fleet-radar", label: "Open anti-association fleet radar", keywords: ["防关联", "雷达", "自愈", "指纹", "radar", "fleet", "heal", "fingerprint"], run: () => openSettingsFromPalette("fingerprints") },
     ...(selected.size > 0
-      ? [{
-        id: "regenerate-selected-fingerprints",
-        label: selected.size === 1 ? "Regenerate fingerprint for selected environment" : "Regenerate fingerprints for selected environments",
-        keywords: ["指纹", "重置", "换新", "种子", "fingerprint", "regenerate", "seed", "identity"],
-        run: () => { void regenerateSelectedProfiles(); },
-      }]
-      : detailsProfile
-        ? [{
-          id: "regenerate-details-fingerprint",
-          label: "Regenerate fingerprint for current environment",
+      ? [
+        {
+          id: "launch-url-selected",
+          label: "Launch URL on selected environments",
+          keywords: ["网址", "打开", "批量", "错峰", "url", "launch", "open", "batch", "stagger"],
+          run: () => setBatchLaunchTargets(selectedProfiles),
+        },
+        ...(selected.size === 1
+          ? [{
+            id: "open-cookie-vault-selected",
+            label: "Open cookie vault for selected environment",
+            keywords: ["cookie", "cookies", "金库", "会话", "导出", "清理", "vault", "session", "export"],
+            run: () => {
+              const target = selectedProfiles[0];
+              if (target) setCookieVaultProfile(target);
+            },
+          }]
+          : []),
+        {
+          id: "regenerate-selected-fingerprints",
+          label: selected.size === 1 ? "Regenerate fingerprint for selected environment" : "Regenerate fingerprints for selected environments",
           keywords: ["指纹", "重置", "换新", "种子", "fingerprint", "regenerate", "seed", "identity"],
-          run: () => { void regenerateSingleProfile(detailsProfile).catch(() => {}); },
-        }]
+          run: () => { void regenerateSelectedProfiles(); },
+        },
+      ]
+      : detailsProfile
+        ? [
+          {
+            id: "open-cookie-vault-selected",
+            label: "Open cookie vault for selected environment",
+            keywords: ["cookie", "cookies", "金库", "会话", "导出", "清理", "vault", "session", "export"],
+            run: () => setCookieVaultProfile(detailsProfile),
+          },
+          {
+            id: "regenerate-details-fingerprint",
+            label: "Regenerate fingerprint for current environment",
+            keywords: ["指纹", "重置", "换新", "种子", "fingerprint", "regenerate", "seed", "identity"],
+            run: () => { void regenerateSingleProfile(detailsProfile).catch(() => {}); },
+          },
+        ]
         : []),
     { id: "scripts", label: "Scripts", keywords: ["脚本", "自动化", "automation"], run: () => setView("scripts") },
     { id: "assistant", label: "AI workspace", keywords: ["AI", "助手", "模型", "智能体", "聊天", "Ollama"], run: () => setView("assistant") },
@@ -2194,6 +2236,7 @@ function App() {
                     onClear={() => { rangeSelectionAnchor.current = null; setSelected(new Set()); }}
                     onStart={openSelected}
                     onStop={closeSelected}
+                    onOpenBatchUrl={() => setBatchLaunchTargets(selectedProfiles)}
                     moreOpen={bulkToolsOpen}
                     onMoreOpenChange={setBulkToolsOpen}
                   >
@@ -2266,6 +2309,24 @@ function App() {
           onCreated={async (result) => {
             await load();
             flash(t("Created {count} environments", { count: result.createdIds?.length ?? result.summary.total }), "success");
+          }}
+        />
+        <CookieVaultModal
+          open={!!resolvedCookieVaultProfile}
+          profile={resolvedCookieVaultProfile}
+          onClose={() => setCookieVaultProfile(null)}
+          onChanged={async () => {
+            await load();
+            flash(t("Cookie vault updated"), "success");
+          }}
+        />
+        <BatchLaunchUrlModal
+          open={!!batchLaunchTargets && resolvedBatchLaunchTargets.length > 0}
+          profiles={resolvedBatchLaunchTargets}
+          onClose={() => setBatchLaunchTargets(null)}
+          onCompleted={async () => {
+            await load();
+            flash(t("Batch URL launch finished"), "success");
           }}
         />
         <ProfileEditModal controller={editModal} existingGroups={existingGroups} windowChrome={windowChrome} editorScroll={editorScroll} onFlash={flash} />

@@ -15,7 +15,10 @@
   grid-template-rows: 52px minmax(0, 1fr);
 }
 @media (prefers-reduced-motion: reduce) {
-  .app.folded-workbench { transition: none; }
+  .app.folded-workbench,
+  .folded-workbench .profile-table .name-cell .profile-dna-chip,
+  .folded-workbench .profile-table .name-cell .profile-cookie-pill,
+  .folded-workbench .profile-table .proxy-status-dot { transition: none; }
 }
 .folded-workbench:has(> .sidebar:not(.collapsed)) { --sidebar-w: 192px; }
 .folded-workbench > .main { display: contents; }
@@ -636,11 +639,126 @@
   font-size: 11px;
   line-height: 1.35;
 }
+.folded-workbench .profile-table .name-cell .profile-dna-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  height: 19px;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-sunken) 88%, var(--surface) 12%);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.folded-workbench .profile-table tbody tr:hover .name-cell .profile-dna-chip {
+  border-color: var(--line-strong);
+  color: var(--ink-soft, var(--ink));
+}
+:root[data-theme="dark"] .folded-workbench .profile-table .name-cell .profile-dna-chip {
+  background: color-mix(in srgb, var(--surface-sunken) 78%, rgba(255, 255, 255, 0.04));
+  border-color: color-mix(in srgb, var(--line-soft) 85%, rgba(255, 255, 255, 0.08));
+}
+.folded-workbench .profile-table .name-cell .profile-dna-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.folded-workbench .profile-table .name-cell .profile-dna-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+}
+:root[data-theme="dark"] .folded-workbench .profile-table .name-cell .profile-dna-dot {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
+}
+.folded-workbench .profile-table .name-cell .profile-dna-code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1;
+}
+.folded-workbench .profile-table .name-cell .profile-cookie-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  height: 19px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+.folded-workbench .profile-table .name-cell .profile-cookie-pill:hover {
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--accent-fill) 28%);
+  border-color: var(--accent-fill);
+  box-shadow: 0 1px 4px var(--accent-glow);
+}
+.folded-workbench .profile-table .name-cell .profile-cookie-pill:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 1px;
+}
+.folded-workbench .profile-table .name-cell .profile-cookie-pill svg {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 auto;
+}
+:root[data-theme="dark"] .folded-workbench .profile-table .name-cell .profile-cookie-pill {
+  background: color-mix(in srgb, var(--accent-soft) 92%, rgba(255, 255, 255, 0.03));
+  border-color: color-mix(in srgb, var(--accent-line) 90%, rgba(255, 255, 255, 0.1));
+}
 .folded-workbench .profile-table .name-cell > .profile-tags-preview,
 .folded-workbench .profile-table .name-cell > .status {
   margin-left: 24px;
 }
 .folded-workbench .profile-table .proxy-cell, .folded-workbench .profile-table .no-text { font-size: 12px; font-weight: 450; }
+.folded-workbench .profile-table .proxy-cell.has-proxy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+.folded-workbench .profile-table .proxy-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--accent, #604fc1);
+  box-shadow: 0 0 0 2px var(--accent-soft, rgba(104, 90, 201, 0.14));
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.folded-workbench .profile-table .proxy-cell[data-proxy-state="active"] .proxy-status-dot {
+  background: var(--success, #10b981);
+  box-shadow: 0 0 0 2px var(--success-soft, rgba(16, 185, 129, 0.16));
+}
+:root[data-theme="dark"] .folded-workbench .profile-table .proxy-cell[data-proxy-state="active"] .proxy-status-dot {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 26%, transparent);
+}
+.folded-workbench .profile-table .proxy-cell-host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
 .folded-workbench .profile-table .profile-status { padding: 4px 9px 4px 19px; background: var(--surface-sunken); color: var(--muted); font-size: 11.5px; }
 .folded-workbench .profile-table .profile-status.running { color: var(--success-ink); background: var(--success-soft); border-color: var(--success-line); }
 .folded-workbench .profile-table .profile-status.running::before { background: var(--success); }
@@ -905,6 +1023,24 @@
   .folded-workbench.desktop-frameless .resource-capsule-sep,
   .folded-workbench.desktop-frameless .resource-capsule-sparks { display: none; }
   .folded-workbench.desktop-frameless .resource-capsule-dot + span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 360px) {
+  .folded-workbench .profile-table .name-cell .sub {
+    min-width: 0;
+    max-width: 100%;
+    gap: 4px;
+    overflow: hidden;
+  }
+  .folded-workbench .profile-table .name-cell .profile-dna-chip {
+    display: none !important;
+  }
+  .folded-workbench .profile-table .name-cell .profile-cookie-pill {
+    padding: 1px 5px;
+    font-size: 10px;
+  }
+  .folded-workbench .profile-table .proxy-cell.has-proxy {
+    gap: 4px;
+  }
 }
 @media (max-height: 580px) {
   .folded-workbench > .sidebar { overflow-y: auto; overflow-x: hidden; }

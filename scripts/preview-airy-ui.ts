@@ -649,6 +649,20 @@ export async function createUiQaFixture(rows = 8, preview: { frameless?: boolean
       // RFC 6238 standard Base32 test vector for isolated 2FA authenticator QA; never a real account secret.
       profile.twofa = "JBSWY3DPEHPK3PXP";
     }
+    if (index === 0) {
+      // Synthetic multi-domain cookie fixtures for isolated Cookie Vault QA (no real session data).
+      const nowSec = Math.floor(Date.now() / 1000);
+      profile.cookies = [
+        { name: "qa_x_auth", value: "qa_synthetic_x_auth", domain: ".x.com", path: "/", expires: nowSec + 86_400 * 30, httpOnly: true, secure: true, sameSite: "None" },
+        { name: "qa_x_session", value: "qa_synthetic_x_session", domain: "x.com", path: "/", secure: true },
+        { name: "qa_gh_sess", value: "qa_synthetic_gh_sess", domain: ".github.com", path: "/", expires: nowSec + 86_400 * 14, httpOnly: true, secure: true, sameSite: "Lax" },
+        { name: "qa_gh_expired", value: "qa_synthetic_gh_expired", domain: ".github.com", path: "/", expires: nowSec - 7200, secure: true },
+        { name: "qa_shop_sid", value: "qa_synthetic_shop_sid", domain: ".shopify.com", path: "/", expires: nowSec + 86_400 * 7, httpOnly: true, secure: true, sameSite: "Lax" },
+        { name: "qa_shop_cart", value: "qa_synthetic_shop_cart", domain: "shopify.com", path: "/" },
+        { name: "qa_amz_ubid", value: "qa_synthetic_amz_ubid", domain: ".amazon.com", path: "/", expires: nowSec + 86_400 * 21, secure: true },
+        { name: "qa_amz_stale", value: "qa_synthetic_amz_stale", domain: ".amazon.com", path: "/", expires: nowSec - 86_400 },
+      ];
+    }
     store.upsertProfile(profile);
     return profile;
   }
@@ -784,13 +798,17 @@ export async function createUiQaFixture(rows = 8, preview: { frameless?: boolean
   function start(id: string) {
     const profile = store.getProfile(id);
     if (!profile) throw new Error("No such fixture profile");
+    const existing = store.getLaunch(id);
+    if (existing) {
+      return { port: existing.debugPort, ws: existing.ws, reattached: true };
+    }
     const syntheticPid = nextSyntheticPid++;
     store.recordLaunch({
       profileId: id, engine: profile.engine ?? "chromium", pid: syntheticPid, debugPort: 0,
       ws: `ws://127.0.0.1:0/ui-qa/${id}`, startedAt: Date.now(),
       persona: structuredClone(profile),
     });
-    return { port: 0, ws: `ws://127.0.0.1:0/ui-qa/${id}` };
+    return { port: 0, ws: `ws://127.0.0.1:0/ui-qa/${id}`, reattached: false };
   }
   start(initial[0]!.id);
   start(initial[1]!.id);
@@ -798,6 +816,7 @@ export async function createUiQaFixture(rows = 8, preview: { frameless?: boolean
   const launcher = {
     setWorkspaceMaintenanceGuard: (guard: () => void) => { assertWritable = guard; },
     start: async (id: string) => { assertWritable(); return start(id); },
+    navigate: async () => {},
     stop: async (id: string) => { store.clearLaunch(id); return true; },
     reconcileOrphans: async () => {},
     captureLocalSession: async () => false,
@@ -1221,6 +1240,31 @@ async function smoke(fixture: Awaited<ReturnType<typeof createUiQaFixture>>) {
   assert.match(totpRes.code ?? "", /^\d{6}$/);
   assert.equal(totpRes.period, 30);
   assert(typeof totpRes.secondsRemaining === "number" && totpRes.secondsRemaining >= 1 && totpRes.secondsRemaining <= 30);
+  const cookieSummary = await read("/ui/api/profiles/uiqa0001/cookies/summary");
+  assert.equal(cookieSummary.ok, true);
+  assert.equal(cookieSummary.profileId, "uiqa0001");
+  assert.equal(cookieSummary.totalCount, 8);
+  assert.equal(cookieSummary.expiredCount, 2);
+  assert.equal(cookieSummary.domainStats.length, 4);
+  assert(!JSON.stringify(cookieSummary).includes("qa_synthetic_"), "Cookie summary must never expose cookie values");
+  const cookieExportJson = await post("/ui/api/profiles/uiqa0001/cookies/export", { format: "json", excludeExpired: true });
+  assert.equal(cookieExportJson.format, "json");
+  assert.equal(cookieExportJson.count, 6);
+  assert.equal(JSON.parse(cookieExportJson.content).length, 6);
+  const cookieExportNetscape = await post("/ui/api/profiles/uiqa0001/cookies/export", { format: "netscape", excludeExpired: false });
+  assert.equal(cookieExportNetscape.format, "netscape");
+  assert.equal(cookieExportNetscape.count, 8);
+  assert(cookieExportNetscape.content.includes("# Netscape HTTP Cookie File"));
+  const batchOpenRes = await post("/ui/api/profiles/open-url-batch", {
+    ids: ["uiqa0001", "uiqa0003"],
+    urls: ["https://x.com", "https://github.com"],
+    staggerMs: 0,
+  });
+  assert.equal(batchOpenRes.succeededCount, 2);
+  assert.equal(batchOpenRes.failedCount, 0);
+  assert.equal(batchOpenRes.results.find((r: { id: string }) => r.id === "uiqa0001")?.started, true);
+  assert.equal(batchOpenRes.results.find((r: { id: string }) => r.id === "uiqa0003")?.started, false);
+  await post("/ui/api/profiles/uiqa0001/close");
   const batchPreview = await post("/ui/api/profiles/batch-create", {
     count: 3,
     namePattern: "QA-Matrix-{index}",

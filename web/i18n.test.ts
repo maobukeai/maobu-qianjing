@@ -26,7 +26,8 @@ test("every zh-CN key is an English string used by the UI or its local service e
   const backupSource = await Bun.file(new URL("../src/workspace-backups.ts", import.meta.url)).text();
   const fpRound2Sources = await Promise.all(["fingerprint-studio.tsx", "fingerprint-fleet-radar.tsx", "../src/fingerprint-persona.ts", "../src/fingerprint-fleet.ts"].map(file => Bun.file(new URL(`./${file}`, import.meta.url)).text()));
   const round3Sources = await Promise.all(["batch-create-modal.tsx", "../src/batch-profile-factory.ts", "../src/proxy-vault/proxy-vault-intel.ts", "../src/ui/proxy-vault-routes.ts"].map(file => Bun.file(new URL(`./${file}`, import.meta.url)).text()));
-  const source = [...sources, ...pageSources, ...cookieSources, ...modelSources, ...layoutSources, ...wave4Sources, backupSource, ...fpRound2Sources, ...round3Sources].join("\n").replaceAll("\r\n", "\n");
+  const round4Sources = await Promise.all(["session-launcher-modals.tsx", "profile-action-menu.tsx", "../src/cookie-vault.ts"].map(file => Bun.file(new URL(`./${file}`, import.meta.url)).text()));
+  const source = [...sources, ...pageSources, ...cookieSources, ...modelSources, ...layoutSources, ...wave4Sources, backupSource, ...fpRound2Sources, ...round3Sources, ...round4Sources].join("\n").replaceAll("\r\n", "\n");
   const settingsSource = await Bun.file(new URL("../src/app-settings.ts", import.meta.url)).text();
   const settingsErrors = new Set<string>();
   if (settingsSource.includes('${name} must be an object')) {
