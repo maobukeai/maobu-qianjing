@@ -216,9 +216,11 @@ function GroupReviewChanges({ changes, locked, changeList }: {
   </details>;
 }
 
+type ExtensionFilter = "all" | "assigned" | "defaults" | "unassigned";
+
 export function ExtensionsPage(props: ExtensionsPageProps) {
   const { t } = useTranslation();
-  const [search, setSearch] = useState(""), [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState(""), [filter, setFilter] = useState<ExtensionFilter>("all");
   const [installOpen, setInstallOpen] = useState(false), [installSource, setInstallSource] = useState<"store" | "file">("store");
   const [failedInstallSource, setFailedInstallSource] = useState<typeof installSource | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null), [operation, setOperation] = useState(false), [operationError, setOperationError] = useState(""), [notice, setNotice] = useState("");
@@ -345,8 +347,15 @@ export function ExtensionsPage(props: ExtensionsPageProps) {
     return map;
   }, [props.groupDefaults]);
   const assignedCount = (id: string) => assignedProfilesByExtension.get(id)?.length ?? 0;
+  const defaultCount = (id: string) => defaultGroupsByExtension.get(id)?.length ?? 0;
   const query = search.trim().toLocaleLowerCase();
-  const filtered = props.extensions.filter(item => (!query || `${item.name} ${item.id}`.toLocaleLowerCase().includes(query)) && (filter === "all" || (filter === "assigned" ? assignedCount(item.id) > 0 : !unknownAssignments && assignedCount(item.id) === 0)));
+  const filtered = props.extensions.filter(item => {
+    if (query && !`${item.name} ${item.id}`.toLocaleLowerCase().includes(query)) return false;
+    if (filter === "all") return true;
+    if (filter === "assigned") return assignedCount(item.id) > 0;
+    if (filter === "defaults") return defaultCount(item.id) > 0;
+    return !unknownAssignments && assignedCount(item.id) === 0;
+  });
   const selectedDefault = props.groupDefaults.find(group => group.name === props.selectedGroup)?.extensions ?? [];
   const unavailableGroups = unique([...(props.retainedGroupDrafts ?? []), ...(props.selectedGroupAvailable === false ? [props.selectedGroup] : [])]).filter(group => group && !props.groupDefaults.some(item => item.name === group));
   const choices = [...props.extensions.map(item => ({ ...item, missing: false })), ...unique([...selectedDefault, ...props.selectedExtensionIds]).filter(id => !names.has(id)).map(id => ({ id, name: id, missing: true }))];
@@ -355,16 +364,15 @@ export function ExtensionsPage(props: ExtensionsPageProps) {
     () => props.extensions.filter(item => (assignedProfilesByExtension.get(item.id)?.length ?? 0) > 0).length,
     [props.extensions, assignedProfilesByExtension],
   );
+  const groupDefaultExtensionCount = useMemo(
+    () => props.extensions.filter(item => (defaultGroupsByExtension.get(item.id)?.length ?? 0) > 0).length,
+    [props.extensions, defaultGroupsByExtension],
+  );
   const unassignedExtensionCount = unknownAssignments ? 0 : Math.max(0, props.extensions.length - assignedExtensionCount);
   const configuredGroupCount = useMemo(
     () => props.groupDefaults.filter(group => group.extensions.length > 0).length,
     [props.groupDefaults],
   );
-  const chromiumProfileCount = useMemo(
-    () => props.profiles.filter(profile => profile.engine !== "firefox").length,
-    [props.profiles],
-  );
-  const kpiReady = !reading || props.extensions.length > 0 || props.groupDefaults.length > 0 || props.profiles.length > 0;
   const extensionToRemove = confirmation?.kind === "remove" ? props.extensions.find(item => item.id === confirmation.extension.id) : undefined;
   const stale = confirmation?.kind === "group"
     ? confirmation.needsReview || extensionGroupPreview(confirmation.preview.group, confirmation.preview.extensions, props.groupDefaults, props.profiles).signature !== confirmation.clientSignature
@@ -494,61 +502,87 @@ export function ExtensionsPage(props: ExtensionsPageProps) {
           </button>}
           <p className="extensions-note">{t("New extensions stay unassigned until you choose an environment or group.")}</p>
         </section>
-        <div className="extensions-kpi-ribbon">
-          <div className="extensions-kpi-card">
-            <div className="extensions-kpi-top">
-              <span>{t("Installed extensions")}</span>
-              <span className="extensions-kpi-pill is-accent">{t("Local")}</span>
-            </div>
-            <div className="extensions-kpi-val">
-              <strong>{kpiReady ? props.extensions.length.toLocaleString() : "—"}</strong>
-              <span>{kpiReady ? t("{count} installed", { count: props.extensions.length }) : ""}</span>
-            </div>
+        {!props.loading && props.extensions.length > 0 && (
+          <div className="extensions-kpi-ribbon" role="group" aria-label={t("Extension fleet summary")}>
+            <button
+              type="button"
+              className={`ext-kpi-card is-accent${filter === "all" ? " is-active" : ""}`}
+              aria-pressed={filter === "all"}
+              onClick={() => setFilter("all")}
+            >
+              <span className="ext-kpi-head">
+                <span className="ext-kpi-icon"><AppIcon name="puzzle" className="sm" /></span>
+                <span className="ext-kpi-label">{t("Installed extensions")}</span>
+              </span>
+              <span className="ext-kpi-body">
+                <strong className="ext-kpi-value">{props.extensions.length.toLocaleString()}</strong>
+                <span className="ext-kpi-meta">{t("All extensions")}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`ext-kpi-card is-success${filter === "assigned" ? " is-active" : ""}`}
+              aria-pressed={filter === "assigned"}
+              onClick={() => setFilter("assigned")}
+            >
+              <span className="ext-kpi-head">
+                <span className="ext-kpi-icon"><AppIcon name="check" className="sm" /></span>
+                <span className="ext-kpi-label">{t("Assigned to environments")}</span>
+              </span>
+              <span className="ext-kpi-body">
+                <strong className="ext-kpi-value">{assignedExtensionCount.toLocaleString()}</strong>
+                <span className="ext-kpi-meta">{t("{count} environments", { count: props.profiles.length })}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`ext-kpi-card is-defaults${filter === "defaults" ? " is-active" : ""}`}
+              aria-pressed={filter === "defaults"}
+              onClick={() => setFilter("defaults")}
+            >
+              <span className="ext-kpi-head">
+                <span className="ext-kpi-icon"><AppIcon name="folders" className="sm" /></span>
+                <span className="ext-kpi-label">{t("Group defaults")}</span>
+              </span>
+              <span className="ext-kpi-body">
+                <strong className="ext-kpi-value">{groupDefaultExtensionCount.toLocaleString()}</strong>
+                <span className="ext-kpi-meta">{t("Default in {count} groups", { count: configuredGroupCount })}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`ext-kpi-card is-muted${filter === "unassigned" && !unknownAssignments ? " is-active" : ""}`}
+              aria-pressed={filter === "unassigned" && !unknownAssignments}
+              disabled={unknownAssignments}
+              onClick={() => { if (!unknownAssignments) setFilter("unassigned"); }}
+            >
+              <span className="ext-kpi-head">
+                <span className="ext-kpi-icon"><AppIcon name="inbox" className="sm" /></span>
+                <span className="ext-kpi-label">{t("Unassigned")}</span>
+              </span>
+              <span className="ext-kpi-body">
+                <strong className="ext-kpi-value">{unknownAssignments ? "—" : unassignedExtensionCount.toLocaleString()}</strong>
+                <span className="ext-kpi-meta">{t(unknownAssignments ? "Unavailable" : "Ready to assign")}</span>
+              </span>
+            </button>
           </div>
-          <div className="extensions-kpi-card">
-            <div className="extensions-kpi-top">
-              <span>{t("Assigned")}</span>
-              <span className={`extensions-kpi-pill${assignedExtensionCount > 0 ? " is-success" : ""}`}>{t("Ready")}</span>
-            </div>
-            <div className="extensions-kpi-val">
-              <strong>{kpiReady ? assignedExtensionCount.toLocaleString() : "—"}</strong>
-              <span>{kpiReady && !unknownAssignments ? `${t("Unassigned")} ${unassignedExtensionCount.toLocaleString()}` : ""}</span>
-            </div>
-          </div>
-          <div className="extensions-kpi-card">
-            <div className="extensions-kpi-top">
-              <span>{t("Group defaults")}</span>
-              <span className="extensions-kpi-pill">{`${props.groupDefaults.length.toLocaleString()} ${t("Groups")}`}</span>
-            </div>
-            <div className="extensions-kpi-val">
-              <strong>{kpiReady ? configuredGroupCount.toLocaleString() : "—"}</strong>
-              <span>{kpiReady ? t("Default in {count} groups", { count: configuredGroupCount }) : ""}</span>
-            </div>
-          </div>
-          <div className="extensions-kpi-card">
-            <div className="extensions-kpi-top">
-              <span>{t("Environments")}</span>
-              <span className="extensions-kpi-pill">Chromium</span>
-            </div>
-            <div className="extensions-kpi-val">
-              <strong>{kpiReady ? chromiumProfileCount.toLocaleString() : "—"}</strong>
-              <span>{kpiReady ? t("{count} environments", { count: props.profiles.length }) : ""}</span>
-            </div>
-          </div>
-        </div>
+        )}
         <div className="extensions-columns">
           <section className="extensions-library" aria-labelledby={libraryId}>
             <header className="extensions-section-heading">
               <h2 id={libraryId} ref={libraryHeading} tabIndex={-1}><Glyph name="puzzle" />{t("Installed extensions")}</h2>
               {props.extensions.length > 0 && <span className="extensions-library-count" title={t("{count} installed", { count: props.extensions.length })}>{props.extensions.length.toLocaleString()}</span>}
             </header>
-            {props.extensions.length > 0 && <div className="extensions-library-tools"><label className="extensions-search"><Glyph name="search" /><span className="sr-only">{t("Search extensions")}</span><input className="input" type="search" value={search} placeholder={t("Search name or extension ID")} onChange={event => setSearch(event.target.value)} /></label><select className="select" aria-label={t("Filter extension assignments")} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t("All extensions")}</option><option value="assigned">{t("Assigned")}</option><option value="unassigned" disabled={unknownAssignments}>{t("Unassigned")}</option></select></div>}
+            {props.extensions.length > 0 && <div className="extensions-library-tools"><label className="extensions-search"><Glyph name="search" /><span className="sr-only">{t("Search extensions")}</span><input className="input" type="search" value={search} placeholder={t("Search name or extension ID")} onChange={event => setSearch(event.target.value)} /></label><select className="select" aria-label={t("Filter extension assignments")} value={filter} onChange={event => setFilter(event.target.value as ExtensionFilter)}><option value="all">{t("All extensions")}</option><option value="assigned">{t("Assigned")}</option><option value="defaults">{t("Group defaults")}</option><option value="unassigned" disabled={unknownAssignments}>{t("Unassigned")}</option></select></div>}
             {unknownAssignments && props.extensions.length > 0 && <p className="extensions-note">{t("Some assignment details are unavailable. Counts show known assignments only.")}</p>}
-            {!props.extensions.length ? (reading ? <p className="extensions-note" role="status">{t("Loading extensions…")}</p> : !dataUnavailable && <div className="extensions-empty"><span className="extensions-library-icon"><Glyph name="puzzle" /></span><h3>{t("No extensions yet")}</h3></div>) : !filtered.length ? <div className="extensions-empty"><h3>{t("No matching extensions")}</h3><button type="button" className="btn xs" onClick={() => { setSearch(""); setFilter("all"); }}>{t("Clear filters")}</button></div> : <div className="extensions-library-list">{filtered.map(extension => {
+            {!props.extensions.length ? (reading ? <p className="extensions-note" role="status">{t("Loading extensions…")}</p> : !dataUnavailable && <div className="extensions-empty"><span className="extensions-library-icon"><Glyph name="puzzle" /></span><h3>{t("No extensions yet")}</h3></div>) : !filtered.length ? <div className="extensions-empty"><h3>{t("No matching extensions")}</h3><button type="button" className="btn xs" onClick={() => { setSearch(""); setFilter("all"); }}>{t("Clear filters")}</button></div> : <div className="extensions-library-list">{filtered.map((extension, index) => {
               const assigned = assignedProfilesByExtension.get(extension.id) ?? [];
               const defaults = defaultGroupsByExtension.get(extension.id) ?? [];
-              return <article className="extensions-library-row" key={extension.id}>
-                <span className="extensions-library-icon"><Glyph name="puzzle" /></span>
+              return <article className={`extensions-library-row${assigned.length > 0 || defaults.length > 0 ? " is-active" : ""}`} key={extension.id}>
+                <div className="extensions-library-badge">
+                  <span className="extensions-library-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+                  <span className="extensions-library-icon"><Glyph name="puzzle" /></span>
+                </div>
                 <div className="extensions-library-copy">
                   <h3>{extension.name}</h3>
                   <code title={extension.id}>{extension.id}</code>
@@ -581,6 +615,30 @@ export function ExtensionsPage(props: ExtensionsPageProps) {
             </>}
           </aside>
         </div>
+        <details className="extensions-curated-guide">
+          <summary>
+            <span className="extensions-curated-guide-title">
+              <span className="extensions-curated-guide-icon"><AppIcon name="shieldCheck" className="sm" /></span>
+              <span className="extensions-curated-guide-label">{t("Extension compatibility & safe loading guide")}</span>
+              <span className="extensions-curated-guide-badge">{t("Local reference")}</span>
+            </span>
+            <AppIcon name="chevronRight" className="sm extensions-curated-guide-chevron" />
+          </summary>
+          <div className="extensions-curated-guide-grid">
+            <div className="extensions-curated-guide-item">
+              <h3><AppIcon name="cpu" className="sm" /><span>{t("Manifest V3 compatibility")}</span></h3>
+              <p>{t("Chromium environments prioritize Manifest V3 extensions with service workers. Legacy Manifest V2 packages may fail to load or lose background permissions on newer runtimes.")}</p>
+            </div>
+            <div className="extensions-curated-guide-item">
+              <h3><AppIcon name="fileImport" className="sm" /><span>{t("Local ZIP/CRX archive structure")}</span></h3>
+              <p>{t("Verify that manifest.json sits at the archive root (or one clean top-level folder) without nested duplicates, temporary build artifacts, or missing icon/script paths.")}</p>
+            </div>
+            <div className="extensions-curated-guide-item">
+              <h3><AppIcon name="folders" className="sm" /><span>{t("Isolate defaults by group")}</span></h3>
+              <p>{t("Assign specialized extensions to dedicated business groups instead of every profile. Group defaults apply cleanly to Chromium environments while keeping Firefox profiles untouched.")}</p>
+            </div>
+          </div>
+        </details>
         <input ref={file} type="file" hidden multiple accept=".zip,.crx,application/zip,application/x-chrome-extension" aria-label={t("Extension archive files")} onChange={event => {
           const files = Array.from(event.target.files ?? []); event.target.value = "";
           if (!files.length || controlsLocked) return;
