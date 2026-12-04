@@ -28,6 +28,12 @@ const REPORT_LABELS = { issues: "Needs attention", review: "Review suggested", u
 const EXIT_LABELS = { working: "Proxy reachable", unstable: "Mixed reachability", failed: "Connection failed", unavailable: "Check unavailable" };
 export type InspectionEvidenceSource = "configuration" | "measurement" | "provenance" | "route" | "other";
 const SOURCE_LABELS: Record<InspectionEvidenceSource, string> = { configuration: "Saved configuration", measurement: "Browser sample checks", provenance: "Sample source and freshness", route: "Saved route configuration", other: "Other report evidence" };
+const QUICK_SOURCE_FILTERS: ReadonlyArray<{ value: InspectionEvidenceSource | "all"; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "configuration", label: "Saved config" },
+  { value: "measurement", label: "Browser sample" },
+  { value: "other", label: "Other" },
+];
 // Classify the backend's known check IDs, never the wording or a passing result.
 const CHECKS: Record<string, { source: InspectionEvidenceSource; label: string }> = {
   identity_seed: { source: "configuration", label: "Fixed identity seed" }, screen_config: { source: "configuration", label: "Screen configuration" },
@@ -100,12 +106,14 @@ function InspectionEvidenceFact({ source, title, status, timeLabel, timestamp, e
   </div>;
 }
 
-function InspectionOverview({ headline, tone, nextLabel, action, children, evidenceNotes }: {
+function InspectionOverview({ headline, tone, nextLabel, action, readiness, children, evidenceNotes }: {
   headline: string; tone: ReturnType<typeof inspectionOverview>["tone"]; nextLabel?: string;
-  action: ReactNode; children: ReactNode; evidenceNotes: readonly string[];
+  action: ReactNode; readiness?: { pass: number; warn: number; fail: number; unknown: number } | null;
+  children: ReactNode; evidenceNotes: readonly string[];
 }) {
   const { t } = useTranslation();
   const toneGlyph = tone === "issue" ? "!" : tone === "review" ? "△" : tone === "consistent" ? "✓" : "?";
+  const readinessTotal = readiness ? readiness.pass + readiness.warn + readiness.fail + readiness.unknown : 0;
   return <section className={`inspection-overview is-${tone}`} aria-labelledby="inspection-overview-title" data-inspection-tone={tone}>
     <div className="inspection-overview-heading">
       <div className="inspection-overview-lead">
@@ -118,6 +126,51 @@ function InspectionOverview({ headline, tone, nextLabel, action, children, evide
         <span className="inspection-step-label">{t("Next step")}</span>{nextLabel && <strong>{nextLabel}</strong>}{action}
       </div>
     </div>
+    {readiness && readinessTotal > 0 && (
+      <div className="inspection-readiness" data-readiness-total={readinessTotal}>
+        <div className="inspection-readiness-head">
+          <span className="inspection-readiness-label">{t("Check readiness breakdown")}</span>
+          <span className="inspection-readiness-total">{t("{count} checks", { count: readinessTotal })}</span>
+        </div>
+        <div
+          className="inspection-readiness-bar"
+          role="img"
+          aria-label={t("Stored checks: {pass} passed, {warn} warnings, {fail} issues, {unknown} unmeasured", {
+            pass: readiness.pass,
+            warn: readiness.warn,
+            fail: readiness.fail,
+            unknown: readiness.unknown,
+          })}
+        >
+          {readiness.pass > 0 && <span className="inspection-readiness-seg is-pass" style={{ width: `${(readiness.pass / readinessTotal) * 100}%` }} />}
+          {readiness.warn > 0 && <span className="inspection-readiness-seg is-warn" style={{ width: `${(readiness.warn / readinessTotal) * 100}%` }} />}
+          {readiness.fail > 0 && <span className="inspection-readiness-seg is-fail" style={{ width: `${(readiness.fail / readinessTotal) * 100}%` }} />}
+          {readiness.unknown > 0 && <span className="inspection-readiness-seg is-unknown" style={{ width: `${(readiness.unknown / readinessTotal) * 100}%` }} />}
+        </div>
+        <div className="inspection-readiness-legend">
+          <span className={`inspection-readiness-item is-pass${readiness.pass > 0 ? " has-value" : ""}`}>
+            <i className="inspection-readiness-dot" aria-hidden="true" />
+            <span>{t("Passed")}</span>
+            <strong>{readiness.pass}</strong>
+          </span>
+          <span className={`inspection-readiness-item is-warn${readiness.warn > 0 ? " has-value" : ""}`}>
+            <i className="inspection-readiness-dot" aria-hidden="true" />
+            <span>{t("Warnings")}</span>
+            <strong>{readiness.warn}</strong>
+          </span>
+          <span className={`inspection-readiness-item is-fail${readiness.fail > 0 ? " has-value" : ""}`}>
+            <i className="inspection-readiness-dot" aria-hidden="true" />
+            <span>{t("Issues")}</span>
+            <strong>{readiness.fail}</strong>
+          </span>
+          <span className={`inspection-readiness-item is-unknown${readiness.unknown > 0 ? " has-value" : ""}`}>
+            <i className="inspection-readiness-dot" aria-hidden="true" />
+            <span>{t("Unmeasured")}</span>
+            <strong>{readiness.unknown}</strong>
+          </span>
+        </div>
+      </div>
+    )}
     <div className="inspection-evidence-sources" aria-label={t("Evidence overview")}>{children}</div>
     <details className="inspection-evidence-notes">
       <summary>{t("Details")}</summary>
@@ -292,6 +345,11 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
   }
   const presented = useMemo(() => (report?.checks ?? []).map((check, index) => ({ check, index, source: inspectionEvidenceSource(check.id), view: presentFingerprintCheck(check, t, language) }))
     .sort((a, b) => PRIORITY[a.check.status] - PRIORITY[b.check.status] || a.index - b.index), [report, t, language]);
+  const sourceCounts = useMemo(() => {
+    const map: Record<InspectionEvidenceSource, number> = { configuration: 0, measurement: 0, provenance: 0, route: 0, other: 0 };
+    for (const item of presented) map[item.source]++;
+    return map;
+  }, [presented]);
   const query = search.trim().toLocaleLowerCase(language);
   const checks = presented.filter(item => (showPassed || item.check.status !== "pass") && (sourceFilter === "all" || item.source === sourceFilter)
     && (!query || [item.view.label, item.view.detail, item.view.recommendation, t(SOURCE_LABELS[item.source]), ...item.view.evidenceRows.flatMap(row => [row.label, row.value])]
@@ -342,7 +400,7 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
     {profile && <div className="inspection-scroll">
       {configurationChanged && <p className="inspection-change" role="status">{t("Saved configuration changed. Check the exit again and collect a new browser measurement after reopening the environment.")}</p>}
       <InspectionOverview headline={t(busy === "review" ? "Loading the saved review…" : overview.headline, { count: counts.fail || counts.warn })}
-        tone={overview.tone} nextLabel={nextLabel && t(nextLabel)} action={nextAction}
+        tone={overview.tone} nextLabel={nextLabel && t(nextLabel)} action={nextAction} readiness={report ? counts : null}
         evidenceNotes={[
           "Local settings only. These passes do not prove what a browser reports.",
           coverage?.sampleAvailable && !coverage.timestampAvailable ? "The stored sample has no usable capture time." : "Loading a report does not collect a new browser measurement.",
@@ -375,7 +433,28 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
                 <span>{t("Only checks needing review")}</span>
               </label>}
             </div>
-            {report && <div className="inspection-report-tools"><label className="inspection-search"><span className="sr-only">{t("Search report")}</span><input type="search" value={search} placeholder={t("Search checks, guidance or evidence")} onChange={event => setSearch(event.target.value)} /></label><label className="inspection-source-filter"><span className="sr-only">{t("Evidence source")}</span><select value={sourceFilter} onChange={event => setSourceFilter(event.target.value as InspectionEvidenceSource | "all")}><option value="all">{t("All evidence sources")}</option>{(Object.keys(SOURCE_LABELS) as InspectionEvidenceSource[]).map(source => <option key={source} value={source}>{t(SOURCE_LABELS[source])} ({presented.filter(item => item.source === source).length})</option>)}</select></label><button className="btn xs ghost" type="button" disabled={!search && sourceFilter === "all" && !showPassed} onClick={() => { setSearch(""); setSourceFilter("all"); setShowPassed(false); }}>{t("Reset report filters")}</button><p role="status">{t("Showing {shown} of {total} checks · issues, warnings and unknowns first", { shown: checks.length, total: presented.length })}</p></div>}
+            {report && (
+              <div className="inspection-source-pills" role="group" aria-label={t("Evidence source quick filters")}>
+                {QUICK_SOURCE_FILTERS.map(pill => {
+                  const count = pill.value === "all" ? presented.length : sourceCounts[pill.value];
+                  const selected = sourceFilter === pill.value;
+                  return (
+                    <button
+                      key={pill.value}
+                      type="button"
+                      className={`inspection-source-pill${selected ? " is-active" : ""}`}
+                      aria-pressed={selected}
+                      data-source-pill={pill.value}
+                      onClick={() => setSourceFilter(pill.value)}
+                    >
+                      <span>{t(pill.label)}</span>
+                      <span className="inspection-source-pill-count">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {report && <div className="inspection-report-tools"><label className="inspection-search"><span className="sr-only">{t("Search report")}</span><input type="search" value={search} placeholder={t("Search checks, guidance or evidence")} onChange={event => setSearch(event.target.value)} /></label><label className="inspection-source-filter"><span className="sr-only">{t("Evidence source")}</span><select value={sourceFilter} onChange={event => setSourceFilter(event.target.value as InspectionEvidenceSource | "all")}><option value="all">{t("All evidence sources")}</option>{(Object.keys(SOURCE_LABELS) as InspectionEvidenceSource[]).map(source => <option key={source} value={source}>{t(SOURCE_LABELS[source])} ({sourceCounts[source]})</option>)}</select></label><button className="btn xs ghost" type="button" disabled={!search && sourceFilter === "all" && !showPassed} onClick={() => { setSearch(""); setSourceFilter("all"); setShowPassed(false); }}>{t("Reset report filters")}</button><p role="status">{t("Showing {shown} of {total} checks · issues, warnings and unknowns first", { shown: checks.length, total: presented.length })}</p></div>}
             {!report ? <p className="inspection-note">{t(busy === "review" ? "Loading the saved review…" : "Refresh the review to inspect this environment.")}</p> : <div className="inspection-checks">
               {checks.map(({ view, source, index }) => {
                 const configuration = source === "configuration" || source === "route";
@@ -397,7 +476,7 @@ export function EnvironmentInspectionPage({ active, profile, refreshVersion = 0,
                       {view.evidenceRows.length > 0 && <dl>{view.evidenceRows.map((row, index) => <div key={`${row.label}-${index}`}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>}
                       {view.evidenceNote && <p className="inspection-note">{view.evidenceNote}</p>}
                     </details>}
-                    {view.recommendation && <p className="inspection-recommendation">{view.recommendation}</p>}
+                    {view.recommendation && <p className="inspection-recommendation"><strong className="inspection-recommendation-label">{t("Guidance")}</strong><span>{view.recommendation}</span></p>}
                     {view.status !== "pass" && source !== "other" && <div className="inspection-check-actions">
                       {(configuration || setting) && <button className="btn xs ghost" type="button" disabled={!!busy} onClick={event => edit(setting?.field, event.currentTarget)}>
                         {setting ? t("Review {setting} settings", { setting: t(setting.label) }) : t("Review configuration")}
