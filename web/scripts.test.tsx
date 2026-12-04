@@ -115,6 +115,7 @@ test("ScriptsPage sidebar search filters saved scripts alongside language pills 
     }
     const titleInput = dom.container.querySelector<HTMLInputElement>(".script-meta-grid input.input")!;
     await act(async () => {
+      titleInput.focus();
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(titleInput, "Cookie Warmup Draft");
       titleInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       titleInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
@@ -125,6 +126,7 @@ test("ScriptsPage sidebar search filters saved scripts alongside language pills 
     // Search by description keyword "storefront" -> matches s1 and s3.
     const searchInput = dom.container.querySelector<HTMLInputElement>(".scripts-search-input")!;
     await act(async () => {
+      searchInput.focus();
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "storefront");
       searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       searchInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));

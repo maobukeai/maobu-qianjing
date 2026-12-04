@@ -176,6 +176,7 @@ test("RpaTemplatesPanel supports category pills, visual step pipeline, profile s
     // Change concurrency to 1 -> 2 profiles * 5s = ~10s batch ETA.
     const concurrencyInput = [...dom.container.querySelectorAll<HTMLInputElement>('.rpa-recorder-controls input[type="number"]')][0]!;
     await act(async () => {
+      concurrencyInput.focus();
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(concurrencyInput, "1");
       concurrencyInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       concurrencyInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
@@ -192,6 +193,7 @@ test("RpaTemplatesPanel supports category pills, visual step pipeline, profile s
     // Search target profiles by tag/group.
     const searchInput = dom.container.querySelector<HTMLInputElement>(".rpa-profile-search")!;
     await act(async () => {
+      searchInput.focus();
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "Europe");
       searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       searchInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));

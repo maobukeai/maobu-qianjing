@@ -348,6 +348,7 @@ test("cookie preflight inspects JSON and Netscape drafts locally, strips expired
     const fill = async (val: string) => {
       await act(async () => {
         const ta = surface.querySelector<HTMLTextAreaElement>("textarea")!;
+        ta.focus();
         Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!.call(ta, val);
         ta.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
         ta.dispatchEvent(new dom.window.Event("change", { bubbles: true }));

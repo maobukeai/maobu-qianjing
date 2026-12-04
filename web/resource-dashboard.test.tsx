@@ -85,6 +85,9 @@ async function createHarness(fetchImpl?: typeof fetch) {
   const dom = new Window({ url: "http://127.0.0.1/" });
   dom.localStorage.setItem("aliasmode.shell.language", "en-US");
   dom.document.documentElement.dataset.desktopMotion = "reduced";
+  const elemProto = dom.HTMLElement.prototype as unknown as Record<string, unknown>;
+  if (typeof elemProto.attachEvent !== "function") elemProto.attachEvent = () => {};
+  if (typeof elemProto.detachEvent !== "function") elemProto.detachEvent = () => {};
   const prev = new Map<string, PropertyDescriptor | undefined>();
   const setGlobal = (key: string, value: unknown) => {
     prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -100,6 +103,7 @@ async function createHarness(fetchImpl?: typeof fetch) {
   setGlobal("Node", dom.Node);
   setGlobal("Event", dom.Event);
   setGlobal("MouseEvent", dom.MouseEvent);
+  setGlobal("KeyboardEvent", dom.KeyboardEvent);
   if (fetchImpl) setGlobal("fetch", fetchImpl);
   setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -670,6 +674,7 @@ describe("Resource monitoring, dashboard drawer, chips & DataSaverSettings", () 
 
     // Filter by name narrows running rows
     await act(async () => {
+      searchInput.focus();
       Object.getOwnPropertyDescriptor(h.dom.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "CPU");
       searchInput.dispatchEvent(new h.dom.Event("input", { bubbles: true }) as unknown as Event);
       searchInput.dispatchEvent(new h.dom.Event("change", { bubbles: true }) as unknown as Event);

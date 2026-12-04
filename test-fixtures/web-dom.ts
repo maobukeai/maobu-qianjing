@@ -5,6 +5,12 @@ import type { Root } from "react-dom/client";
 
 export async function createWebDomHarness(options: { desktop?: boolean; fetch?: typeof fetch } = {}) {
   const window = new Window({ url: "http://127.0.0.1:47865/ui/" });
+  // When another test file imports react-dom/client before a DOM exists, React caches
+  // isInputEventSupported=false and falls back to the legacy IE8 attachEvent/detachEvent
+  // focusin/focusout tracker. Provide safe no-ops on this test Window's HTMLElement prototype.
+  const elemProto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+  if (typeof elemProto.attachEvent !== "function") elemProto.attachEvent = () => {};
+  if (typeof elemProto.detachEvent !== "function") elemProto.detachEvent = () => {};
   const originals = new Map<string, PropertyDescriptor | undefined>();
   function expose(name: string, value: unknown) {
     originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -13,8 +19,11 @@ export async function createWebDomHarness(options: { desktop?: boolean; fetch?: 
   const originalFetch = globalThis.fetch;
   for (const [name, value] of Object.entries({
     window, document: window.document, navigator: window.navigator, localStorage: window.localStorage,
-    HTMLElement: window.HTMLElement, Element: window.Element, Node: window.Node,
-    Event: window.Event, MouseEvent: window.MouseEvent, MutationObserver: window.MutationObserver,
+    HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement, HTMLSelectElement: window.HTMLSelectElement,
+    Element: window.Element, Node: window.Node,
+    Event: window.Event, MouseEvent: window.MouseEvent, KeyboardEvent: window.KeyboardEvent,
+    MutationObserver: window.MutationObserver,
     isTauri: options.desktop === true, IS_REACT_ACT_ENVIRONMENT: true,
   })) expose(name, value);
   window.localStorage.setItem("aliasmode.shell.language", "en-US");
