@@ -740,6 +740,24 @@ export function WorkspaceManagementPage(props: WorkspaceManagementPageProps) {
     || confirmation?.kind === "restart" && (restartBlocked || !workspaceDesktopAvailable() || !pending || pending.expected !== confirmation.pending.expected || pending.target !== confirmation.pending.target);
   const savingDisabled = !!operation || maintenance || missingEditor || needsReview || !draft.name.trim() || editingId !== null && !dirty;
   const visibleWorkspaces = catalog?.workspaces.filter(w => (showArchived || !w.archived) && w.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
+  const latestBackup = history.backups.reduce<WorkspaceBackups["backups"][number] | null>(
+    (latest, item) => (!latest || item.createdAt > latest.createdAt ? item : latest),
+    null,
+  );
+  const lastBackupAt = latestBackup?.createdAt ?? overview?.lastBackupAt ?? null;
+  const activeEnvironmentCount = overview?.profileCount ?? 0;
+  const trashEnvironmentCount = overview?.trashCount ?? 0;
+  const totalEnvironmentCount = activeEnvironmentCount + trashEnvironmentCount;
+  const backupHealthTone = overview?.backupBusy || activeJob
+    ? "accent"
+    : latestBackup
+      ? latestBackup.encrypted ? "ok" : "warn"
+      : lastBackupAt ? "ok" : "warn";
+  const backupHealthLabel = overview?.backupBusy || activeJob
+    ? "Backup in progress"
+    : latestBackup
+      ? latestBackup.encrypted ? "Encrypted backup" : "Unencrypted backup"
+      : lastBackupAt ? "Backup recorded" : "No backups yet";
   return <>
     <section className="workspace wm-page" hidden={!props.active} aria-labelledby="wm-page-title">
       <div className="wm-page-inner">
@@ -755,7 +773,7 @@ export function WorkspaceManagementPage(props: WorkspaceManagementPageProps) {
           </div>
         </header>
         <div className="wm-current-summary">
-          <div className="wm-current-identity">
+          <div className="wm-current-identity" style={current ? { "--workspace-color": current.color } as CSSProperties : undefined}>
             <WorkspaceBadge workspace={current} render={render} />
             <div className="wm-kpi-meta"><small>{t("Current workspace")}</small><strong>{current?.name ?? t("Loading workspace…")}</strong></div>
           </div>
@@ -768,6 +786,82 @@ export function WorkspaceManagementPage(props: WorkspaceManagementPageProps) {
             <div className="wm-summary-metric"><span>{t("Workspace storage")}</span><strong>{bytes(overview?.bytes ?? null)}</strong></div>
           </div>
         </div>
+        {overview && tab === "workspaces" && (
+          <section className="wm-health-strip" aria-label={t("Workspace storage and backup health")}>
+            <div className="wm-health-block wm-health-allocation">
+              <div className="wm-health-head">
+                <span className="wm-health-title">{t("Environment allocation")}</span>
+                <div className="wm-health-counts">
+                  <span className="wm-health-legend-item is-active">
+                    <i className="wm-health-dot" aria-hidden="true" />
+                    {t("{count} active", { count: activeEnvironmentCount })}
+                  </span>
+                  <span className="wm-health-legend-item is-trash">
+                    <i className="wm-health-dot" aria-hidden="true" />
+                    {t("{count} in Trash", { count: trashEnvironmentCount })}
+                  </span>
+                </div>
+              </div>
+              <div
+                className="wm-health-bar"
+                role="img"
+                aria-label={t("{active} active environments and {trash} in Trash", {
+                  active: activeEnvironmentCount,
+                  trash: trashEnvironmentCount,
+                })}
+              >
+                {totalEnvironmentCount > 0 ? (
+                  <>
+                    {activeEnvironmentCount > 0 && (
+                      <span
+                        className="wm-health-seg is-active"
+                        style={{ width: `${(activeEnvironmentCount / totalEnvironmentCount) * 100}%` }}
+                      />
+                    )}
+                    {trashEnvironmentCount > 0 && (
+                      <span
+                        className="wm-health-seg is-trash"
+                        style={{ width: `${(trashEnvironmentCount / totalEnvironmentCount) * 100}%` }}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <span className="wm-health-seg is-empty" />
+                )}
+              </div>
+            </div>
+            <div className="wm-health-block wm-health-storage">
+              <span className="wm-health-title"><Icon name="drive" render={render} />{t("Used storage")}</span>
+              <div className="wm-health-storage-values">
+                <strong>{bytes(overview.bytes)}</strong>
+                {overview.freeBytes !== null && (
+                  <small>{t("{free} available", { free: bytes(overview.freeBytes) })}</small>
+                )}
+              </div>
+            </div>
+            <div className="wm-health-block wm-health-backup">
+              <div className="wm-health-backup-status">
+                <span className={`wm-health-badge is-${backupHealthTone}`}>
+                  <i className="wm-health-badge-dot" aria-hidden="true" />
+                  {t(backupHealthLabel)}
+                </span>
+                <small className="wm-health-backup-meta">
+                  {lastBackupAt
+                    ? t("Last backup: {time}", { time: date(lastBackupAt) })
+                    : t("No encrypted backup recorded yet")}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="btn xs wm-health-action"
+                onClick={() => setTab("backups")}
+              >
+                <Icon name="archive" render={render} />
+                {t("Open backups")}
+              </button>
+            </div>
+          </section>
+        )}
         <div className="wm-tabs-bar">
           <nav className="wm-page-tabs" role="tablist" aria-label={t("Workspace sections")} onKeyDown={event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const next = event.key === "Home" ? "workspaces" : event.key === "End" ? "backups" : tab === "workspaces" ? "backups" : "workspaces"; changeTab(next); event.currentTarget.querySelector<HTMLButtonElement>(`#wm-tab-${next}`)?.focus(); }}><button id="wm-tab-workspaces" type="button" role="tab" aria-selected={tab === "workspaces"} aria-controls="wm-panel-workspaces" tabIndex={tab === "workspaces" ? 0 : -1} onClick={() => changeTab("workspaces")}><Icon name="layers" render={render} />{t("Workspaces")}<span className="wm-tab-count">{catalog?.workspaces.filter(w => !w.archived).length ?? 0}</span></button><button id="wm-tab-backups" type="button" role="tab" aria-selected={tab === "backups"} aria-controls="wm-panel-backups" tabIndex={tab === "backups" ? 0 : -1} onClick={() => changeTab("backups")}><Icon name="archive" render={render} />{t("Backup and restore")}{history.backups.length > 0 && <span className="wm-tab-count">{history.backups.length}</span>}</button></nav>
         </div>
