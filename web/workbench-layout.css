@@ -609,7 +609,8 @@
   align-items: center;
   gap: 4px;
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min(148px, 52%);
+  overflow: hidden;
 }
 .folded-workbench .profile-table .name-cell .n, .folded-workbench .profile-name-button { font-size: 14px; font-weight: 600; color: var(--ink); }
 .folded-workbench .profile-name-button:hover { color: var(--accent-ink); }
@@ -618,7 +619,10 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: nowrap;
-  flex: 0 0 auto;
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   gap: 6px;
   font-size: 11.5px;
   line-height: 1.3;
@@ -945,6 +949,15 @@
 }
 .folded-workbench .statusbar .pager { gap: 5px; }
 
+@media (min-width: 960px) {
+  /* Reclaim surplus horizontal width from fixed-width metadata columns so the
+     name column cleanly shows full names alongside DNA, cookie & RAM chips. */
+  .folded-workbench .profile-table thead th.chk { width: 36px !important; }
+  .folded-workbench .profile-table thead th.col-name { width: auto !important; }
+  .folded-workbench .profile-table thead th.col-proxy { width: 196px !important; }
+  .folded-workbench .profile-table thead th.col-status { width: 112px !important; }
+  .folded-workbench .profile-table thead th.col-action { width: 164px !important; }
+}
 @media (max-width: 1100px) {
   .folded-workbench .workspace-content { padding-left: 24px; padding-right: 24px; }
   .folded-workbench .workspace-footer { padding-left: 24px; padding-right: 24px; }
