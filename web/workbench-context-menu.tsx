@@ -36,6 +36,19 @@ export interface WorkbenchContextMenuState {
   y: number;
   header?: string;
   items: readonly ContextMenuEntry[];
+  onOpenWithUrl?: () => void;
+  onOpenCookieVault?: () => void;
+  openWithUrlDisabled?: boolean;
+  openCookieVaultDisabled?: boolean;
+}
+
+export interface WorkbenchContextMenuProps {
+  state: WorkbenchContextMenuState | null;
+  onClose: () => void;
+  onOpenWithUrl?: () => void;
+  onOpenCookieVault?: () => void;
+  openWithUrlDisabled?: boolean;
+  openCookieVaultDisabled?: boolean;
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -118,17 +131,54 @@ function enabledMenuItems(menu: HTMLDivElement | null): HTMLButtonElement[] {
   );
 }
 
+function mergeOptionalContextMenuEntries(
+  items: readonly ContextMenuEntry[],
+  extras: readonly ContextMenuEntry[],
+): readonly ContextMenuEntry[] {
+  if (extras.length === 0) return items;
+  const existingIds = new Set(items.map((entry) => entry.id));
+  const filteredExtras = extras.filter((entry) => !existingIds.has(entry.id));
+  if (filteredExtras.length === 0) return items;
+
+  const dangerIdx = items.findIndex((entry) => entry.kind === "item" && entry.tone === "danger");
+  const insertAt =
+    dangerIdx > 0 && items[dangerIdx - 1]?.kind === "separator"
+      ? dangerIdx - 1
+      : dangerIdx >= 0
+        ? dangerIdx
+        : items.length;
+
+  const before = items.slice(0, insertAt);
+  const after = items.slice(insertAt);
+  const merged: ContextMenuEntry[] = [...before];
+  if (before.length > 0 && before[before.length - 1]?.kind !== "separator") {
+    merged.push({ kind: "separator", id: "wcm-session-sep" });
+  }
+  merged.push(...filteredExtras);
+  if (after.length > 0 && after[0]?.kind !== "separator") {
+    merged.push({ kind: "separator", id: "wcm-session-sep-after" });
+  }
+  merged.push(...after);
+  return merged;
+}
+
 export function WorkbenchContextMenu({
   state,
   onClose,
-}: {
-  state: WorkbenchContextMenuState | null;
-  onClose: () => void;
-}) {
+  onOpenWithUrl,
+  onOpenCookieVault,
+  openWithUrlDisabled,
+  openCookieVaultDisabled,
+}: WorkbenchContextMenuProps) {
   const { t } = useTranslation();
   const menuRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const resolvedOpenWithUrl = state?.onOpenWithUrl ?? onOpenWithUrl;
+  const resolvedOpenCookieVault = state?.onOpenCookieVault ?? onOpenCookieVault;
+  const resolvedOpenWithUrlDisabled = state?.openWithUrlDisabled ?? openWithUrlDisabled;
+  const resolvedOpenCookieVaultDisabled = state?.openCookieVaultDisabled ?? openCookieVaultDisabled;
 
   const [position, setPosition] = useState(() =>
     state ? { left: state.x, top: state.y } : { left: 0, top: 0 },
@@ -147,7 +197,7 @@ export function WorkbenchContextMenu({
     setPosition((prev) =>
       prev.left === next.left && prev.top === next.top ? prev : next,
     );
-  }, [state]);
+  }, [state, resolvedOpenWithUrl, resolvedOpenCookieVault]);
 
   useLayoutEffect(() => {
     if (!state) return;
@@ -181,6 +231,29 @@ export function WorkbenchContextMenu({
   }, [state]);
 
   if (!state || typeof document === "undefined") return null;
+
+  const extraEntries: ContextMenuEntry[] = [];
+  if (resolvedOpenWithUrl) {
+    extraEntries.push({
+      kind: "item",
+      id: "wcm-open-with-url",
+      label: t("Open with URL…"),
+      icon: "globe",
+      disabled: resolvedOpenWithUrlDisabled,
+      onSelect: resolvedOpenWithUrl,
+    });
+  }
+  if (resolvedOpenCookieVault) {
+    extraEntries.push({
+      kind: "item",
+      id: "wcm-cookie-vault",
+      label: t("Cookie vault & export"),
+      icon: "cookie",
+      disabled: resolvedOpenCookieVaultDisabled,
+      onSelect: resolvedOpenCookieVault,
+    });
+  }
+  const effectiveItems = mergeOptionalContextMenuEntries(state.items, extraEntries);
 
   return createPortal(
     <div
@@ -238,7 +311,7 @@ export function WorkbenchContextMenu({
           {state.header}
         </div>
       )}
-      {state.items.map((entry) => {
+      {effectiveItems.map((entry) => {
         if (entry.kind === "separator") {
           return <div key={entry.id} className="pop-sep wcm-sep" role="separator" />;
         }

@@ -11,11 +11,57 @@ import { browserLabel, launchRecovery, PlatformPill, StatusDot } from "./profile
 
 const Icon = AppIcon;
 
+const VALID_SEED_HEX_RE = /^[0-9A-Fa-f]{6,8}$/;
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(100, s)) / 100;
+  const light = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * light - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = light - c / 2;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hue < 60) [r, g, b] = [c, x, 0];
+  else if (hue < 120) [r, g, b] = [x, c, 0];
+  else if (hue < 180) [r, g, b] = [0, c, x];
+  else if (hue < 240) [r, g, b] = [0, x, c];
+  else if (hue < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const channel = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`.toUpperCase();
+}
+
+/** Deterministically derive 4 micro-spectrum dot colors from a valid 6-8 char seedHex. */
+function deriveRowDnaColors(seedHex: string): string[] {
+  const seed = (parseInt(seedHex, 16) >>> 0) || 1;
+  let state = seed || 0x9e3779b9;
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state >>> 0;
+  };
+  const baseHue = next() % 360;
+  const colors: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const jitter = (next() % 29) - 14;
+    const hue = (baseHue + i * 57 + jitter) % 360;
+    const sat = 64 + (next() % 20);
+    const light = 48 + (next() % 14);
+    colors.push(hslToHex(hue, sat, light));
+  }
+  return colors;
+}
+
 export interface ProfileRosterRowHandlers {
   openDetails: (id: string, trigger?: HTMLButtonElement | null) => void;
   openEdit: (id: string, field?: InspectionEditField, trigger?: HTMLButtonElement) => void;
   openPendingCookies: (profile: UiProfile) => Promise<void>;
   openCookie: (targets: UiProfile[]) => void;
+  openCookieVault?: (profile: UiProfile) => void;
+  openWithUrl?: (profile: UiProfile) => void;
   act: (id: string, fn: (id: string) => Promise<any>) => Promise<void>;
   openInspection: (id: string) => void;
   reuseProfileConfiguration: (id: string, name: string) => Promise<void>;
@@ -130,6 +176,10 @@ export const ProfileRosterRow = React.memo(function ProfileRosterRow({
   const canEditRow = true;
   const recovery = launchFailure ? launchRecovery(launchFailure) : null;
   const failureId = launchFailure ? `profile-launch-failure-${p.id}` : undefined;
+  const validSeedHex = typeof p.seedHex === "string" && VALID_SEED_HEX_RE.test(p.seedHex)
+    ? p.seedHex.toUpperCase()
+    : null;
+  const dnaColors = validSeedHex ? deriveRowDnaColors(validSeedHex) : null;
 
   return (
     <tr
@@ -229,6 +279,79 @@ export const ProfileRosterRow = React.memo(function ProfileRosterRow({
                 <span className="profile-engine-chip" title={p.engine === "firefox" ? "Native Firefox profile · no CDP, PDF, or Chrome extensions" : `${browserLabel(p.engine, p.chromiumRuntime)} · CDP, PDF, and Chrome extensions`}>
                   {browserLabel(p.engine, p.chromiumRuntime)}
                 </span>
+                {validSeedHex && dnaColors && (
+                  <span
+                    className="profile-dna-chip"
+                    data-dna-chip
+                    title={t("Fingerprint DNA #{seedHex}", { seedHex: validSeedHex })}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: "1px 6px",
+                      borderRadius: 5,
+                      border: "1px solid var(--line-soft)",
+                      background: "var(--surface-sunken)",
+                      color: "var(--muted)",
+                      fontFamily: "var(--mono)",
+                      fontSize: "10.5px",
+                      lineHeight: 1.35,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    <span
+                      className="profile-dna-dots"
+                      aria-hidden="true"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 2 }}
+                    >
+                      {dnaColors.map((color, idx) => (
+                        <span
+                          key={idx}
+                          className="profile-dna-dot"
+                          style={{
+                            width: 5,
+                            height: 5,
+                            borderRadius: "50%",
+                            backgroundColor: color,
+                            flex: "0 0 auto",
+                          }}
+                        />
+                      ))}
+                    </span>
+                    <span className="profile-dna-code">#{validSeedHex.slice(0, 6)}</span>
+                  </span>
+                )}
+                {p.cookieCount > 0 && !!handlers.openCookieVault && (
+                  <button
+                    type="button"
+                    className="profile-cookie-pill"
+                    data-cookie-pill
+                    aria-label={t("Open cookie vault for {profile} ({count} cookies)", {
+                      profile: p.name,
+                      count: p.cookieCount,
+                    })}
+                    title={t("Cookie vault & export")}
+                    onClick={() => handlers.openCookieVault?.(p)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 3,
+                      padding: "1px 6px",
+                      borderRadius: 999,
+                      border: "1px solid var(--accent-line)",
+                      background: "var(--accent-soft)",
+                      color: "var(--accent-ink)",
+                      fontFamily: "var(--mono)",
+                      fontSize: "10.5px",
+                      fontWeight: 600,
+                      lineHeight: 1.35,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    <Icon name="cookie" className="sm" />
+                    <span>{p.cookieCount}</span>
+                  </button>
+                )}
                 {resourceChips}
                 {(onQuickNotesSaved || onSaveQuickNotes) && (
                   <QuickProfileNotesEditor
@@ -296,9 +419,42 @@ export const ProfileRosterRow = React.memo(function ProfileRosterRow({
       {columnVisible("proxy") && (
         <td className="col-proxy" title={p.proxyError || p.proxy || "no proxy"}>
           {p.proxyError ? (
-            <span className="proxy-cell bad"><Icon name="warning" className="sm" />{t("Invalid proxy — edit to fix")}</span>
+            <span className="proxy-cell bad" data-proxy-state="error">
+              <Icon name="warning" className="sm" />
+              {t("Invalid proxy — edit to fix")}
+            </span>
           ) : p.proxy ? (
-            <span className="proxy-cell">{p.proxy}</span>
+            <span
+              className="proxy-cell has-proxy"
+              data-proxy-state={p.running ? "active" : "ready"}
+              style={{ maxWidth: "100%" }}
+            >
+              <span
+                className="proxy-status-dot"
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  flex: "0 0 auto",
+                  background: p.running ? "var(--success, #10b981)" : "var(--accent, #604fc1)",
+                  boxShadow: p.running
+                    ? "0 0 0 2px var(--success-soft, rgba(16, 185, 129, 0.16))"
+                    : "0 0 0 2px var(--accent-soft, rgba(104, 90, 201, 0.14))",
+                }}
+              />
+              <span
+                className="proxy-cell-host"
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  letterSpacing: "-0.01em",
+                }}
+              >
+                {p.proxy}
+              </span>
+            </span>
           ) : (
             <span className="muted">—</span>
           )}
@@ -346,7 +502,14 @@ export const ProfileRosterRow = React.memo(function ProfileRosterRow({
                 {openLabel(p)}
               </button>
             )}
-            <ProfileActionMenu label={t("Actions for {profile}", { profile: p.name })} icon={<Icon name="more" className="sm" />}>
+            <ProfileActionMenu
+              label={t("Actions for {profile}", { profile: p.name })}
+              icon={<Icon name="more" className="sm" />}
+              onOpenWithUrl={handlers.openWithUrl ? () => handlers.openWithUrl!(p) : undefined}
+              onOpenCookieVault={handlers.openCookieVault ? () => handlers.openCookieVault!(p) : undefined}
+              openWithUrlDisabled={isBusy || !!p.mobilePersona}
+              t={t}
+            >
               <button role="menuitem" className="pop-item" onClick={() => openInspection(p.id)}><Icon name="activity" className="sm" />{t("Inspect network & fingerprint")}</button>
               {canEditRow && <button role="menuitem" className="pop-item" disabled={isBusy} onClick={() => openEdit(p.id)}><Icon name="edit" className="sm" />{t("Edit profile")}</button>}
               {canEditRow && <button role="menuitem" className="pop-item" disabled={isBusy} onClick={() => openProfileTags(p)}><Icon name="hash" className="sm" />{t("Manage tags")}</button>}

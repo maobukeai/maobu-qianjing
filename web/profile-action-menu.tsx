@@ -1,13 +1,88 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MotionPresence } from "./desktop-motion.tsx";
+import { useTranslation } from "./i18n.tsx";
+import { AppIcon } from "./ui-primitives.tsx";
+
+export interface ProfileActionMenuProps {
+  label: string;
+  icon: ReactNode;
+  children: ReactNode;
+  onOpenWithUrl?: () => void;
+  onOpenCookieVault?: () => void;
+  openWithUrlDisabled?: boolean;
+  openCookieVaultDisabled?: boolean;
+  t?: (source: string, values?: Record<string, string | number>) => string;
+}
+
+function BuiltinSessionMenuItems({
+  onOpenWithUrl,
+  onOpenCookieVault,
+  openWithUrlDisabled,
+  openCookieVaultDisabled,
+  t,
+  hasTrailingChildren,
+}: {
+  onOpenWithUrl?: () => void;
+  onOpenCookieVault?: () => void;
+  openWithUrlDisabled?: boolean;
+  openCookieVaultDisabled?: boolean;
+  t: (source: string) => string;
+  hasTrailingChildren: boolean;
+}) {
+  return (
+    <>
+      {onOpenWithUrl && (
+        <button
+          type="button"
+          role="menuitem"
+          className="pop-item"
+          disabled={openWithUrlDisabled}
+          onClick={onOpenWithUrl}
+        >
+          <AppIcon name="globe" className="sm" />
+          {t("Open with URL…")}
+        </button>
+      )}
+      {onOpenCookieVault && (
+        <button
+          type="button"
+          role="menuitem"
+          className="pop-item"
+          disabled={openCookieVaultDisabled}
+          onClick={onOpenCookieVault}
+        >
+          <AppIcon name="cookie" className="sm" />
+          {t("Cookie vault & export")}
+        </button>
+      )}
+      {hasTrailingChildren && <div className="pop-sep" role="separator" />}
+    </>
+  );
+}
+
+function TranslatedSessionMenuItems(
+  props: Omit<Parameters<typeof BuiltinSessionMenuItems>[0], "t">,
+) {
+  const { t } = useTranslation();
+  return <BuiltinSessionMenuItems {...props} t={t} />;
+}
 
 function enabledMenuButtons(menu: HTMLDivElement | null): HTMLButtonElement[] {
   return Array.from(menu?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
 }
 
 /** Keep the roster compact while allowing the menu to escape its scrolling table. */
-export function ProfileActionMenu({ label, icon, children }: { label: string; icon: ReactNode; children: ReactNode }) {
+export function ProfileActionMenu({
+  label,
+  icon,
+  children,
+  onOpenWithUrl,
+  onOpenCookieVault,
+  openWithUrlDisabled = false,
+  openCookieVaultDisabled = false,
+  t,
+}: ProfileActionMenuProps) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ top: 0, left: 0 });
   const openRef = useRef(false), mountedPortal = useRef(false);
@@ -34,6 +109,9 @@ export function ProfileActionMenu({ label, icon, children }: { label: string; ic
     setPosition((current) => current.left === next.left && current.top === next.top ? current : next);
   };
 
+  const hasBuiltinSessionItems = Boolean(onOpenWithUrl || onOpenCookieVault);
+  const hasChildren = children !== undefined && children !== null && children !== false;
+
   // Polling can reorder running rows while a menu stays open. Keep the portal
   // attached to its own row without moving keyboard focus on every refresh.
   useLayoutEffect(() => {
@@ -46,7 +124,7 @@ export function ProfileActionMenu({ label, icon, children }: { label: string; ic
     if (panel.contains(previous.button) && !previous.button.disabled) return;
     const items = enabledMenuButtons(panel);
     (items[Math.min(previous.index, items.length - 1)] ?? panel).focus();
-  }, [open, label, children]);
+  }, [open, label, children, onOpenWithUrl, onOpenCookieVault, openWithUrlDisabled, openCookieVaultDisabled]);
   useLayoutEffect(() => {
     const panel = menu.current;
     if (!open || !panel) return;
@@ -156,6 +234,28 @@ export function ProfileActionMenu({ label, icon, children }: { label: string; ic
           : current > 0 ? current - 1 : items.length - 1;
         items[next]?.focus();
       }}
-    >{children}</div>}</MotionPresence>, document.body)}
+    >
+      {hasBuiltinSessionItems && (
+        t ? (
+          <BuiltinSessionMenuItems
+            onOpenWithUrl={onOpenWithUrl}
+            onOpenCookieVault={onOpenCookieVault}
+            openWithUrlDisabled={openWithUrlDisabled}
+            openCookieVaultDisabled={openCookieVaultDisabled}
+            t={t}
+            hasTrailingChildren={hasChildren}
+          />
+        ) : (
+          <TranslatedSessionMenuItems
+            onOpenWithUrl={onOpenWithUrl}
+            onOpenCookieVault={onOpenCookieVault}
+            openWithUrlDisabled={openWithUrlDisabled}
+            openCookieVaultDisabled={openCookieVaultDisabled}
+            hasTrailingChildren={hasChildren}
+          />
+        )
+      )}
+      {children}
+    </div>}</MotionPresence>, document.body)}
   </>;
 }
