@@ -39,6 +39,17 @@ import {
 } from "../fingerprint-persona.ts";
 import { firefoxPersonaOs, regenerateFirefoxProfileConfig, syncFirefoxTimezone } from "../firefox-config.ts";
 import {
+  BATCH_OPEN_URL_MAX_PROFILES,
+  BATCH_OPEN_URL_MAX_URLS,
+  buildCookieExport,
+  clampStaggerMs,
+  planCookiePrune,
+  summarizeCookieVault,
+  validateLaunchUrl,
+  type CookieExportFormat,
+  type CookiePruneMode,
+} from "../cookie-vault.ts";
+import {
   applyEdits,
   importOverridesFromForm,
   listUiProfiles,
@@ -64,6 +75,22 @@ interface RegeneratedFingerprintReceipt {
   platformOs: string;
   screen: string;
   locale: string;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 async function readOptionalJsonObject(req: Request): Promise<Record<string, unknown>> {
@@ -755,6 +782,159 @@ export async function handleProfilesUiRoutes(
     });
   }
 
+  const cookieSummaryRoute = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/cookies\/summary$/);
+  if (cookieSummaryRoute && req.method === "GET") {
+    const decoded = safeDecodeIdParam(cookieSummaryRoute[1]!);
+    if (!decoded.ok) return decoded.response;
+    const id = decoded.id;
+    const profile = store.getProfile(id);
+    if (!profile) return noStoreJson({ ok: false, error: "no such profile" }, 404);
+    const pending = store.getPendingCookies(id);
+    const summary = summarizeCookieVault({
+      profileId: id,
+      running: !!store.getLaunch(id),
+      savedCookies: profile.cookies,
+      pendingCookies: pending,
+    });
+    return noStoreJson({ ok: true, ...summary });
+  }
+
+  const cookieExportRoute = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/cookies\/export$/);
+  if (cookieExportRoute && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    const decoded = safeDecodeIdParam(cookieExportRoute[1]!);
+    if (!decoded.ok) return decoded.response;
+    const id = decoded.id;
+    let body: { format?: unknown; excludeExpired?: unknown };
+    try {
+      const parsed = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+      body = parsed as { format?: unknown; excludeExpired?: unknown };
+    } catch {
+      return noStoreJson({ ok: false, error: "invalid cookie export request" }, 400);
+    }
+    if (body.format !== "json" && body.format !== "netscape") {
+      return noStoreJson({ ok: false, error: 'format must be "json" or "netscape"' }, 400);
+    }
+    if (body.excludeExpired !== undefined && typeof body.excludeExpired !== "boolean") {
+      return noStoreJson({ ok: false, error: "excludeExpired must be a boolean" }, 400);
+    }
+    const profile = store.getProfile(id);
+    if (!profile) return noStoreJson({ ok: false, error: "no such profile" }, 404);
+    const pending = store.getPendingCookies(id);
+    const exported = buildCookieExport({
+      profileId: id,
+      profileName: profile.name,
+      savedCookies: profile.cookies,
+      pendingCookies: pending,
+      format: body.format as CookieExportFormat,
+      excludeExpired: body.excludeExpired === true,
+    });
+    return noStoreJson({ ok: true, ...exported });
+  }
+
+  const cookiePruneRoute = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/cookies\/prune$/);
+  if (cookiePruneRoute && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    const decoded = safeDecodeIdParam(cookiePruneRoute[1]!);
+    if (!decoded.ok) return decoded.response;
+    const id = decoded.id;
+    let body: { mode?: unknown; domains?: unknown };
+    try {
+      const parsed = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+      body = parsed as { mode?: unknown; domains?: unknown };
+    } catch {
+      return noStoreJson({ ok: false, error: "invalid cookie prune request" }, 400);
+    }
+    if (body.mode !== "expired" && body.mode !== "domains") {
+      return noStoreJson({ ok: false, error: 'mode must be "expired" or "domains"' }, 400);
+    }
+    const mode = body.mode as CookiePruneMode;
+    let domains: string[] = [];
+    if (mode === "domains") {
+      if (
+        !Array.isArray(body.domains) ||
+        body.domains.length === 0 ||
+        body.domains.length > 500 ||
+        !body.domains.every((entry) => typeof entry === "string" && entry.trim().length > 0)
+      ) {
+        return noStoreJson({ ok: false, error: "domains must be a non-empty array of domain strings" }, 400);
+      }
+      domains = [...new Set(body.domains.map((entry) => (entry as string).trim()))];
+    }
+    if (!store.getProfile(id)) return noStoreJson({ ok: false, error: "no such profile" }, 404);
+    if (store.getLaunch(id)) {
+      return noStoreJson(
+        { ok: false, error: "profile is currently open; close it before pruning saved cookies" },
+        409,
+      );
+    }
+    const txResult = store.withTransaction(() => {
+      const current = store.getProfile(id);
+      if (!current) return { kind: "not_found" as const };
+      if (store.getLaunch(id)) return { kind: "running" as const };
+      const pending = store.getPendingCookies(id);
+      const plan = planCookiePrune({
+        savedCookies: current.cookies,
+        pendingCookies: pending,
+        mode,
+        domains,
+      });
+      if (plan.keptSaved.length !== current.cookies.length) {
+        store.upsertProfile({ ...current, cookies: plan.keptSaved });
+      }
+      if (plan.removedPending.length > 0) {
+        store.clearPendingCookies(id, plan.removedPending);
+      }
+      const summary = summarizeCookieVault({
+        profileId: id,
+        running: false,
+        savedCookies: plan.keptSaved,
+        pendingCookies: plan.keptPending,
+      });
+      recordProfileEvent(store, {
+        profileId: id,
+        eventType: "cookies.updated",
+        status: "ok",
+        actor: "user",
+        summary: mode === "expired"
+          ? `Pruned ${plan.removedCount} expired cookie(s).`
+          : `Removed ${plan.removedCount} cookie(s) across ${domains.length} domain(s).`,
+        detail: {
+          mode,
+          removedCount: plan.removedCount,
+          remainingCount: plan.remainingCount,
+          ...(mode === "domains" ? { domainCount: domains.length } : {}),
+        },
+      });
+      return {
+        kind: "ok" as const,
+        removedCount: plan.removedCount,
+        remainingCount: plan.remainingCount,
+        summary,
+      };
+    }, "immediate");
+
+    if (txResult.kind === "not_found") {
+      return noStoreJson({ ok: false, error: "no such profile" }, 404);
+    }
+    if (txResult.kind === "running") {
+      return noStoreJson(
+        { ok: false, error: "profile is currently open; close it before pruning saved cookies" },
+        409,
+      );
+    }
+    return noStoreJson({
+      ok: true,
+      removedCount: txResult.removedCount,
+      remainingCount: txResult.remainingCount,
+      summary: txResult.summary,
+    });
+  }
+
   const pendingCookieRoute = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/pending-cookies(\/clear)?$/);
   if (pendingCookieRoute && (pendingCookieRoute[2] ? req.method === "POST" : req.method === "GET")) {
     if (req.method === "POST") {
@@ -791,6 +971,120 @@ export async function handleProfilesUiRoutes(
     }
   }
 
+  if (pathname === "/ui/api/profiles/open-url-batch" && req.method === "POST") {
+    const rejected = rejectUntrustedJsonMutation(req);
+    if (rejected) return rejected;
+    let body: { ids?: unknown; urls?: unknown; staggerMs?: unknown };
+    try {
+      const parsed = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+      body = parsed as { ids?: unknown; urls?: unknown; staggerMs?: unknown };
+    } catch {
+      return noStoreJson({ ok: false, error: "invalid batch open-url request" }, 400);
+    }
+
+    if (
+      !Array.isArray(body.ids) ||
+      body.ids.length === 0 ||
+      body.ids.length > BATCH_OPEN_URL_MAX_PROFILES ||
+      !body.ids.every((item) => typeof item === "string")
+    ) {
+      return noStoreJson(
+        { ok: false, error: `ids must contain between 1 and ${BATCH_OPEN_URL_MAX_PROFILES} profile IDs` },
+        400,
+      );
+    }
+    const rawIds = body.ids as string[];
+    if (!rawIds.every(isSafeProfileId)) {
+      return noStoreJson({ ok: false, error: PROFILE_ID_ERROR }, 400);
+    }
+    const ids = [...new Set(rawIds)];
+
+    if (
+      !Array.isArray(body.urls) ||
+      body.urls.length === 0 ||
+      body.urls.length > BATCH_OPEN_URL_MAX_URLS
+    ) {
+      return noStoreJson(
+        { ok: false, error: `urls must contain between 1 and ${BATCH_OPEN_URL_MAX_URLS} valid http:// or https:// addresses` },
+        400,
+      );
+    }
+    const parsedUrls: URL[] = [];
+    const canonicalUrls: string[] = [];
+    for (const entry of body.urls) {
+      const validated = validateLaunchUrl(entry);
+      if (!validated.ok) {
+        return noStoreJson({ ok: false, error: validated.error }, 400);
+      }
+      parsedUrls.push(validated.url);
+      canonicalUrls.push(validated.canonical);
+    }
+
+    let staggerMs: number;
+    try {
+      staggerMs = clampStaggerMs(body.staggerMs);
+    } catch (error) {
+      return noStoreJson({ ok: false, error: msg(error) }, 400);
+    }
+
+    const hosts = [...new Set(parsedUrls.map((u) => u.hostname))];
+    const results: Array<{ id: string; ok: boolean; started?: boolean; error?: string }> = [];
+    let succeededCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < ids.length; i++) {
+      if (req.signal?.aborted) break;
+      if (i > 0 && staggerMs > 0) {
+        const shouldContinue = await sleepWithAbort(staggerMs, req.signal);
+        if (!shouldContinue) break;
+      }
+      const id = ids[i]!;
+      const profile = store.getProfile(id);
+      if (!profile) {
+        results.push({ id, ok: false, error: "no such profile" });
+        failedCount++;
+        continue;
+      }
+      const engine = profileEngine(profile);
+      try {
+        const hadLaunch = !!store.getLaunch(id);
+        const started = await launcher.start(id, hadLaunch ? [] : canonicalUrls);
+        if (started.reattached) {
+          await launcher.navigate(started.ws, canonicalUrls, false);
+        }
+        if (ids.length === 1 && engine !== "firefox") {
+          await launcher.bringToFront(id).catch(() => {});
+        }
+        recordProfileEvent(store, {
+          profileId: id,
+          eventType: "external.url_opened",
+          status: "ok",
+          actor: "user",
+          summary: parsedUrls.length === 1
+            ? `Opened external link (${hosts[0]}).`
+            : `Opened ${parsedUrls.length} external links (${hosts.slice(0, 3).join(", ")}).`,
+          detail: {
+            host: hosts[0],
+            hosts: hosts.slice(0, 10),
+            urlCount: parsedUrls.length,
+            startedProfile: !started.reattached,
+            engine,
+            batch: ids.length > 1,
+          },
+        });
+        results.push({ id, ok: true, started: !started.reattached });
+        succeededCount++;
+      } catch (e) {
+        const errorMessage = e instanceof BrowserLaunchError && e.guidance ? e.guidance : msg(e);
+        results.push({ id, ok: false, error: errorMessage });
+        failedCount++;
+      }
+    }
+
+    return noStoreJson({ ok: true, succeededCount, failedCount, results });
+  }
+
   const openUrl = pathname.match(/^\/ui\/api\/profiles\/([^/]+)\/open-url$/);
   if (openUrl && req.method === "POST") {
     const rejected = rejectUntrustedJsonMutation(req);
@@ -804,23 +1098,14 @@ export async function handleProfilesUiRoutes(
     } catch {
       return Response.json({ ok: false, error: "URL must be a valid http:// or https:// address" }, { status: 400 });
     }
-    const rawInput = typeof body.url === "string" ? body.url : "";
-    const rawUrl = rawInput.trim();
-    let parsedUrl: URL;
-    try {
-      if (!rawUrl || rawInput.length > 4096 || /[\u0000-\u001f\u007f]/.test(rawInput)) {
-        throw new Error("invalid");
-      }
-      parsedUrl = new URL(rawUrl);
-      if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || !parsedUrl.hostname) {
-        throw new Error("invalid");
-      }
-    } catch {
-      return Response.json({ ok: false, error: "URL must be a valid http:// or https:// address" }, { status: 400 });
+    const validated = validateLaunchUrl(body.url);
+    if (!validated.ok) {
+      return Response.json({ ok: false, error: validated.error }, { status: 400 });
     }
+    const parsedUrl = validated.url;
     const profile = store.getProfile(id);
     if (!profile) return Response.json({ ok: false, error: "no such profile" }, { status: 404 });
-    const canonicalUrl = parsedUrl.toString();
+    const canonicalUrl = validated.canonical;
     const engine = profileEngine(profile);
     try {
       const hadLaunch = !!store.getLaunch(id);

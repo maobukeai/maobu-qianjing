@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { addProfileCookies, batchCreateProfiles, createProfile, extractSessionTokenInput, fetchAppMode, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, previewBatchCreateProfiles, previewFingerprintBlueprint, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile, type BatchCreatePreviewRow, type PersonaBlueprint, type UiProfile } from "./api.ts";
+import { addProfileCookies, batchCreateProfiles, createProfile, exportProfileCookies, extractSessionTokenInput, fetchAppMode, fetchCookieVaultSummary, fetchRuntimeDownloads, fetchGroupExtensionDefaults, getStandaloneSessionToken, isUnauthorizedError, openUrlBatch, previewBatchCreateProfiles, previewFingerprintBlueprint, pruneProfileCookies, setGroupExtensionDefaults, setStandaloneSessionToken, subscribeUnauthorized, UnauthorizedError, checkProxy, exportProfiles, fetchProfiles, fetchExtensions, fetchScripts, openProfile, scriptsDesktopAvailable, startScriptRun, serialLoader, updateProfile, type BatchCreatePreviewRow, type BatchOpenUrlResult, type CookieExportResult, type CookiePruneResult, type CookieVaultSummary, type PersonaBlueprint, type UiProfile } from "./api.ts";
 import { deleteProfiles } from "./api.ts";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; setStandaloneSessionToken(null); });
@@ -623,4 +623,109 @@ test("previewBatchCreateProfiles and batchCreateProfiles send dryRun flags and v
     locale: "en-US",
   };
   expect(enrichedProfile.seedHex).toBe("A4F2C819");
+});
+
+test("Cookie Vault and Batch URL launch API clients validate requests and responses", async () => {
+  const sampleSummary: CookieVaultSummary = {
+    profileId: "p_vault_1",
+    running: false,
+    totalCount: 4,
+    pendingCount: 1,
+    sessionCount: 1,
+    persistentCount: 3,
+    expiredCount: 1,
+    domainStats: [
+      { domain: "x.com", count: 3, secureCount: 3, httpOnlyCount: 2, expiredCount: 1, nextExpiry: 1900000000 },
+      { domain: "github.com", count: 1, secureCount: 1, httpOnlyCount: 0, expiredCount: 0, nextExpiry: null },
+    ],
+  };
+
+  const requests: Array<{ path: string; method?: string; body?: unknown }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ path, method: init?.method, body });
+    if (path.endsWith("/cookies/summary")) {
+      return Response.json({ ok: true, ...sampleSummary });
+    }
+    if (path.endsWith("/cookies/export")) {
+      const result: CookieExportResult & { ok: true } = {
+        ok: true,
+        format: body.format,
+        count: 3,
+        filename: body.format === "json" ? "cookies-p_vault_1.json" : "cookies-p_vault_1.txt",
+        content: body.format === "json" ? "[]" : "# Netscape HTTP Cookie File\n",
+      };
+      return Response.json(result);
+    }
+    if (path.endsWith("/cookies/prune")) {
+      const result: CookiePruneResult & { ok: true } = {
+        ok: true,
+        removedCount: 1,
+        remainingCount: 3,
+        summary: { ...sampleSummary, totalCount: 3, expiredCount: 0 },
+      };
+      return Response.json(result);
+    }
+    if (path === "/ui/api/profiles/open-url-batch") {
+      const result: BatchOpenUrlResult & { ok: true } = {
+        ok: true,
+        succeededCount: 1,
+        failedCount: 1,
+        results: [
+          { id: "p_vault_1", ok: true, started: true },
+          { id: "p_missing", ok: false, error: "no such profile" },
+        ],
+      };
+      return Response.json(result);
+    }
+    return Response.json({ ok: false, error: "unexpected" }, { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const summary = await fetchCookieVaultSummary("p_vault_1");
+  expect(summary).toEqual(sampleSummary);
+  expect(requests[0]).toEqual({ path: "/ui/api/profiles/p_vault_1/cookies/summary", method: "GET", body: undefined });
+
+  const exported = await exportProfileCookies("p_vault_1", { format: "netscape", excludeExpired: true });
+  expect(exported.format).toBe("netscape");
+  expect(exported.count).toBe(3);
+  expect(requests[1]).toEqual({
+    path: "/ui/api/profiles/p_vault_1/cookies/export",
+    method: "POST",
+    body: { format: "netscape", excludeExpired: true },
+  });
+
+  const pruned = await pruneProfileCookies("p_vault_1", { mode: "domains", domains: ["x.com"] });
+  expect(pruned.removedCount).toBe(1);
+  expect(pruned.remainingCount).toBe(3);
+  expect(requests[2]).toEqual({
+    path: "/ui/api/profiles/p_vault_1/cookies/prune",
+    method: "POST",
+    body: { mode: "domains", domains: ["x.com"] },
+  });
+
+  const batch = await openUrlBatch({
+    ids: ["p_vault_1", "p_missing"],
+    urls: ["https://x.com/home"],
+    staggerMs: 1500,
+  });
+  expect(batch.succeededCount).toBe(1);
+  expect(batch.failedCount).toBe(1);
+  expect(requests[3]).toEqual({
+    path: "/ui/api/profiles/open-url-batch",
+    method: "POST",
+    body: { ids: ["p_vault_1", "p_missing"], urls: ["https://x.com/home"], staggerMs: 1500 },
+  });
+
+  // Malformed payloads are rejected cleanly
+  globalThis.fetch = (async () => Response.json({ ok: true, totalCount: "bad" })) as unknown as typeof fetch;
+  await expect(fetchCookieVaultSummary("p_vault_1")).rejects.toThrow("incomplete Cookie Vault summary");
+  await expect(exportProfileCookies("p_vault_1", { format: "json" })).rejects.toThrow("incomplete cookie export");
+  await expect(pruneProfileCookies("p_vault_1", { mode: "expired" })).rejects.toThrow("incomplete cookie prune response");
+  await expect(openUrlBatch({ ids: ["p_vault_1"], urls: ["https://x.com"] })).rejects.toThrow("incomplete batch URL launch response");
+
+  // 409 error surfaced cleanly
+  globalThis.fetch = (async () =>
+    Response.json({ ok: false, error: "profile is currently open; close it before pruning saved cookies" }, { status: 409 })) as unknown as typeof fetch;
+  await expect(pruneProfileCookies("p_vault_1", { mode: "expired" })).rejects.toThrow("profile is currently open");
 });

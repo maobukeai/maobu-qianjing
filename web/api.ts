@@ -505,6 +505,205 @@ export async function openProfileUrl(id: string, url: string): Promise<{ ok: boo
     });
     return apiJson(response, path);
 }
+export interface CookieVaultDomainStat {
+    domain: string;
+    count: number;
+    secureCount: number;
+    httpOnlyCount: number;
+    expiredCount: number;
+    nextExpiry: number | null;
+}
+export interface CookieVaultSummary {
+    profileId: string;
+    running: boolean;
+    totalCount: number;
+    pendingCount: number;
+    sessionCount: number;
+    persistentCount: number;
+    expiredCount: number;
+    domainStats: CookieVaultDomainStat[];
+}
+export interface CookieExportResult {
+    format: "json" | "netscape";
+    count: number;
+    filename: string;
+    content: string;
+}
+export interface CookiePruneResult {
+    removedCount: number;
+    remainingCount: number;
+    summary: CookieVaultSummary;
+}
+export interface BatchOpenUrlItemResult {
+    id: string;
+    ok: boolean;
+    started?: boolean;
+    error?: string;
+}
+export interface BatchOpenUrlResult {
+    succeededCount: number;
+    failedCount: number;
+    results: BatchOpenUrlItemResult[];
+}
+function isValidCookieVaultDomainStat(value: unknown): value is CookieVaultDomainStat {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const item = value as Record<string, unknown>;
+    return (
+        typeof item.domain === "string" &&
+        Number.isSafeInteger(item.count) && (item.count as number) >= 0 &&
+        Number.isSafeInteger(item.secureCount) && (item.secureCount as number) >= 0 &&
+        Number.isSafeInteger(item.httpOnlyCount) && (item.httpOnlyCount as number) >= 0 &&
+        Number.isSafeInteger(item.expiredCount) && (item.expiredCount as number) >= 0 &&
+        (item.nextExpiry === null || (typeof item.nextExpiry === "number" && Number.isFinite(item.nextExpiry)))
+    );
+}
+function parseCookieVaultSummary(value: unknown): CookieVaultSummary | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const raw = value as Record<string, unknown>;
+    if (
+        typeof raw.profileId !== "string" ||
+        typeof raw.running !== "boolean" ||
+        !Number.isSafeInteger(raw.totalCount) || (raw.totalCount as number) < 0 ||
+        !Number.isSafeInteger(raw.pendingCount) || (raw.pendingCount as number) < 0 ||
+        !Number.isSafeInteger(raw.sessionCount) || (raw.sessionCount as number) < 0 ||
+        !Number.isSafeInteger(raw.persistentCount) || (raw.persistentCount as number) < 0 ||
+        !Number.isSafeInteger(raw.expiredCount) || (raw.expiredCount as number) < 0 ||
+        !Array.isArray(raw.domainStats) ||
+        !raw.domainStats.every(isValidCookieVaultDomainStat)
+    ) {
+        return null;
+    }
+    return {
+        profileId: raw.profileId,
+        running: raw.running,
+        totalCount: raw.totalCount as number,
+        pendingCount: raw.pendingCount as number,
+        sessionCount: raw.sessionCount as number,
+        persistentCount: raw.persistentCount as number,
+        expiredCount: raw.expiredCount as number,
+        domainStats: raw.domainStats,
+    };
+}
+export async function fetchCookieVaultSummary(id: string, signal?: AbortSignal): Promise<CookieVaultSummary> {
+    const path = `/ui/api/profiles/${encodeURIComponent(id)}/cookies/summary`;
+    const response = await apiFetch(path, { method: "GET", cache: "no-store", ...(signal ? { signal } : {}) });
+    const body = await apiJson(response, path);
+    if (!response.ok || body?.ok !== true) {
+        throw new Error(typeof body?.error === "string" && body.error ? body.error : "Failed to load Cookie Vault summary.");
+    }
+    const summary = parseCookieVaultSummary(body);
+    if (!summary) {
+        throw new Error("The local server returned an incomplete Cookie Vault summary.");
+    }
+    return summary;
+}
+export async function exportProfileCookies(
+    id: string,
+    opts: { format: "json" | "netscape"; excludeExpired?: boolean },
+    signal?: AbortSignal,
+): Promise<CookieExportResult> {
+    const path = `/ui/api/profiles/${encodeURIComponent(id)}/cookies/export`;
+    const response = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            format: opts.format,
+            ...(opts.excludeExpired !== undefined ? { excludeExpired: opts.excludeExpired } : {}),
+        }),
+        ...(signal ? { signal } : {}),
+    });
+    const body = await apiJson(response, path);
+    if (!response.ok || body?.ok !== true) {
+        throw new Error(typeof body?.error === "string" && body.error ? body.error : "Cookie export failed.");
+    }
+    if (
+        (body.format !== "json" && body.format !== "netscape") ||
+        !Number.isSafeInteger(body.count) || body.count < 0 ||
+        typeof body.filename !== "string" || !body.filename ||
+        typeof body.content !== "string"
+    ) {
+        throw new Error("The local server returned an incomplete cookie export.");
+    }
+    return {
+        format: body.format,
+        count: body.count,
+        filename: body.filename,
+        content: body.content,
+    };
+}
+export async function pruneProfileCookies(
+    id: string,
+    opts: { mode: "expired" | "domains"; domains?: string[] },
+    signal?: AbortSignal,
+): Promise<CookiePruneResult> {
+    const path = `/ui/api/profiles/${encodeURIComponent(id)}/cookies/prune`;
+    const response = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            mode: opts.mode,
+            ...(opts.mode === "domains" ? { domains: opts.domains ?? [] } : {}),
+        }),
+        ...(signal ? { signal } : {}),
+    });
+    const body = await apiJson(response, path);
+    if (!response.ok || body?.ok !== true) {
+        throw new Error(typeof body?.error === "string" && body.error ? body.error : "Cookie prune failed.");
+    }
+    const summary = parseCookieVaultSummary(body.summary);
+    if (
+        !Number.isSafeInteger(body.removedCount) || body.removedCount < 0 ||
+        !Number.isSafeInteger(body.remainingCount) || body.remainingCount < 0 ||
+        !summary
+    ) {
+        throw new Error("The local server returned an incomplete cookie prune response.");
+    }
+    return {
+        removedCount: body.removedCount,
+        remainingCount: body.remainingCount,
+        summary,
+    };
+}
+export async function openUrlBatch(
+    input: { ids: string[]; urls: string[]; staggerMs?: number },
+    signal?: AbortSignal,
+): Promise<BatchOpenUrlResult> {
+    const path = "/ui/api/profiles/open-url-batch";
+    const response = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            ids: input.ids,
+            urls: input.urls,
+            ...(input.staggerMs !== undefined ? { staggerMs: input.staggerMs } : {}),
+        }),
+        ...(signal ? { signal } : {}),
+    });
+    const body = await apiJson(response, path);
+    if (!response.ok || body?.ok !== true) {
+        throw new Error(typeof body?.error === "string" && body.error ? body.error : "Batch URL launch failed.");
+    }
+    if (
+        !Number.isSafeInteger(body.succeededCount) || body.succeededCount < 0 ||
+        !Number.isSafeInteger(body.failedCount) || body.failedCount < 0 ||
+        !Array.isArray(body.results) ||
+        !body.results.every((item: unknown) =>
+            item !== null &&
+            typeof item === "object" &&
+            !Array.isArray(item) &&
+            typeof (item as Record<string, unknown>).id === "string" &&
+            typeof (item as Record<string, unknown>).ok === "boolean" &&
+            ((item as Record<string, unknown>).started === undefined || typeof (item as Record<string, unknown>).started === "boolean") &&
+            ((item as Record<string, unknown>).error === undefined || typeof (item as Record<string, unknown>).error === "string"))
+    ) {
+        throw new Error("The local server returned an incomplete batch URL launch response.");
+    }
+    return {
+        succeededCount: body.succeededCount,
+        failedCount: body.failedCount,
+        results: body.results,
+    };
+}
 export const clearProfileCache = (id: string) => post(`/ui/api/profiles/${encodeURIComponent(id)}/clear-cache`);
 /** The hosted fingerprint checker is not part of the local edition. */
 export const importInbox = () => post("/ui/api/import");
